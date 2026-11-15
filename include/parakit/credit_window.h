@@ -5,37 +5,64 @@
 #include <condition_variable>
 #include <cstddef>
 #include <mutex>
+#include <stdexcept>
 #include <stop_token>
 
 namespace parakit {
 
-/// Bounds the total number of items that may be in queues, workers, and the
-/// reorder window at once. A source acquires one credit before submitting an
-/// item; the ordered sink releases it after committing that item.
+/// Bounds weighted in-flight work.
+///
+/// A weight may be an item count, a byte estimate, or any other resource unit.
+/// The window is not a general-purpose allocator: callers must release exactly
+/// the same weight they acquired.
 class CreditWindow {
    public:
     explicit CreditWindow(std::size_t max_credits) : max_credits_(max_credits) {
-        assert(max_credits_ > 0);
+        if (max_credits_ == 0) {
+            throw std::invalid_argument("CreditWindow max_credits must be greater than zero");
+        }
     }
 
     [[nodiscard]] auto acquire(std::stop_token stop = {}) -> bool {
+        return acquire(1, stop);
+    }
+
+    /// Blocks until `weight` credits fit. Throws if a single acquisition can
+    /// never fit, rather than waiting forever.
+    [[nodiscard]] auto acquire(std::size_t weight, std::stop_token stop = {}) -> bool {
+        if (weight == 0) {
+            return !stop.stop_requested();
+        }
+        if (weight > max_credits_) {
+            throw std::invalid_argument("CreditWindow weight exceeds max_credits");
+        }
+
         std::unique_lock lock(mutex_);
-        condition_.wait(lock, stop, [&] { return stop.stop_requested() || used_ < max_credits_; });
+        condition_.wait(lock, stop,
+                        [&] { return stop.stop_requested() || used_ <= max_credits_ - weight; });
         if (stop.stop_requested()) {
             return false;
         }
-        ++used_;
+        used_ += weight;
         high_water_ = std::max(high_water_, used_);
         return true;
     }
 
     void release() {
+        release(1);
+    }
+
+    void release(std::size_t weight) {
+        if (weight == 0) {
+            return;
+        }
         {
             const std::lock_guard lock(mutex_);
-            assert(used_ > 0);
-            --used_;
+            assert(weight <= used_);
+            used_ -= weight;
         }
-        condition_.notify_one();
+        // Releasing a large weight can admit several smaller waiters.
+        condition_.notify_all();
     }
 
     [[nodiscard]] auto in_flight() const -> std::size_t {
@@ -46,6 +73,10 @@ class CreditWindow {
     [[nodiscard]] auto high_water() const -> std::size_t {
         const std::lock_guard lock(mutex_);
         return high_water_;
+    }
+
+    [[nodiscard]] auto max_credits() const noexcept -> std::size_t {
+        return max_credits_;
     }
 
    private:

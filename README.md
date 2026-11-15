@@ -19,7 +19,7 @@
 这是初始脚手架，API 尚无稳定性承诺。当前包含：
 
 - `BoundedQueue<T>`：mutex + condition variable 的有界 MPMC 队列；
-- `CreditWindow`：覆盖队列、worker 和 reorder 等待区的在途配额；
+- `CreditWindow`：支持 item 计数和字节加权的在途配额；
 - `Pipeline<Input, Output>`：Source → Transform × N → ordered Sink；
 - `parallel_for`：Sequential 与 oneTBB 两个后端；
 - 契约测试、示例和微基准。
@@ -38,6 +38,14 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build
 ctest --test-dir build --output-on-failure
 ./build/examples/parakit_pipeline_example
+```
+
+微基准：
+
+```bash
+cmake -S . -B build-bench -G Ninja -DCMAKE_BUILD_TYPE=Release -DPARAKIT_BUILD_BENCHMARKS=ON
+cmake --build build-bench
+./build-bench/benchmarks/parakit_read_batch_benchmark
 ```
 
 如果系统没有安装 oneTBB，构建会给出 warning，并只编译 Sequential 后端。生产路径建议安装 oneTBB。
@@ -69,6 +77,25 @@ if (!result.status) {
 
 `Pipeline` 的 `Input` 和 `Output` 可以是 move-only 类型。请把 **batch** 作为 item 类型，不要把单条记录作为 item；类型擦除发生在每个 item 的边界，批量化可以摊薄这部分成本。
 
+需要限制在途字节时，传入第 5 个参数：
+
+```cpp
+parakit::Pipeline<Batch, Result> pipeline(
+    {.workers = 4,
+     .queue_capacity = 8,
+     .max_in_flight = 64,
+     .max_in_flight_bytes = 64 * 1024 * 1024},
+    source,
+    transform,
+    sink,
+    [](const Batch& batch) {
+        // 必须是 batch 在流水线中的峰值内存上界，不只是输入大小。
+        return batch.peak_bytes();
+    });
+```
+
+`max_in_flight_bytes` 为 0 时关闭字节预算。单个 item 超过预算会返回明确错误，而不是无限等待。source-local item 不计入预算，且该数字不是进程 RSS 上限。
+
 ## 设计边界
 
 首版明确不做：
@@ -90,7 +117,7 @@ if (!result.status) {
 
 ## 核心契约
 
-1. **有界内存**：每条队列有容量，`max_in_flight` 覆盖队列、worker 和 reorder 等待区。
+1. **有界内存**：每条队列有容量；`max_in_flight` 限制 item 数，`max_in_flight_bytes` 限制在途字节数；两者都覆盖队列、worker 和 reorder 等待区。
 2. **保序提交**：source 分配单调 sequence，sink 默认按序提交。
 3. **协作取消**：`std::stop_token` 贯穿 source、worker 和 sink；阻塞 push/pop 会被唤醒。
 4. **错误传播**：第一个异常停止 source 并传播到 `run()`；已提交结果保持前缀一致。
@@ -104,12 +131,14 @@ if (!result.status) {
 - [ADR-0001：范围](docs/adr/0001-scope.md)
 - [ADR-0002：后端](docs/adr/0002-backend.md)
 - [ADR-0003：流水线契约](docs/adr/0003-pipeline-contract.md)
+- [ADR-0004：字节级在途预算](docs/adr/0004-byte-budget.md)
+- [Roadmap](docs/roadmap.md)
 - [开发约定](AGENTS.md)
 - [验证记录](docs/verification.md)
 
 ## 验证状态
 
-当前已验证：Clang Debug + oneTBB 17/17、GCC Release 无 TBB 回退 16/16、ASan/UBSan 17/17、Sequential 与 Pipeline 的 TSan 16/16。
+当前已验证：Clang Debug + oneTBB 23/23、GCC Release 无 TBB 回退 22/22、ASan/UBSan 23/23、Sequential 与 Pipeline 的 TSan 22/22。
 
 oneTBB 后端的 TSan 目前未能确认干净：系统 oneTBB 2021.11 会在 `tbb::detail::d1::auto_partitioner` 内部报告数据竞争。详细边界见 [验证记录](docs/verification.md)。
 

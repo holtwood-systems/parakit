@@ -1,10 +1,13 @@
 #pragma once
 
 #include <atomic>
+#include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -24,28 +27,49 @@ namespace detail {
 template <typename T>
 struct WorkItem {
     std::uint64_t sequence;
+    std::size_t byte_weight;
     T value;
 };
 
 class CreditGuard {
    public:
-    explicit CreditGuard(CreditWindow& credits) : credits_(credits) {}
+    explicit CreditGuard(CreditWindow& items, CreditWindow* bytes = nullptr,
+                         std::size_t byte_weight = 0)
+        : items_(items), bytes_(bytes), byte_weight_(byte_weight) {}
 
     CreditGuard(const CreditGuard&) = delete;
     CreditGuard& operator=(const CreditGuard&) = delete;
 
     ~CreditGuard() {
-        if (active_) {
-            credits_.release();
-        }
+        release();
     }
 
     void transfer() noexcept {
         active_ = false;
     }
 
+    void attach_bytes(CreditWindow& bytes, std::size_t byte_weight) {
+        assert(active_);
+        assert(bytes_ == nullptr);
+        bytes_ = &bytes;
+        byte_weight_ = byte_weight;
+    }
+
    private:
-    CreditWindow& credits_;
+    void release() noexcept {
+        if (!active_) {
+            return;
+        }
+        active_ = false;
+        items_.release();
+        if (bytes_ != nullptr) {
+            bytes_->release(byte_weight_);
+        }
+    }
+
+    CreditWindow& items_;
+    CreditWindow* bytes_ = nullptr;
+    std::size_t byte_weight_ = 0;
     bool active_ = true;
 };
 
@@ -59,21 +83,32 @@ class CreditGuard {
 /// `Input` and `Output` are intentionally allowed to be move-only. Use a
 /// batch as the item type rather than a single record; the callable boundary
 /// is type-erased once per item, and batching keeps that cost amortized.
+///
+/// If `max_in_flight_bytes` is enabled, the byte-cost callback must return an
+/// upper bound for the item's peak memory across the input queue, transform,
+/// output queue, and reorder window. The source-local item is deliberately
+/// outside the budget; that is the one item the source itself already owns.
 template <typename Input, typename Output>
 class Pipeline {
    public:
     using Source = std::function<std::optional<Input>(std::stop_token)>;
     using Transform = std::function<Output(Input, std::stop_token)>;
     using Sink = std::function<void(Output)>;
+    using ByteCost = std::function<std::size_t(const Input&)>;
 
-    Pipeline(PipelineConfig config, Source source, Transform transform, Sink sink)
+    Pipeline(PipelineConfig config, Source source, Transform transform, Sink sink,
+             ByteCost byte_cost = {})
         : config_(config),
           source_(std::move(source)),
           transform_(std::move(transform)),
-          sink_(std::move(sink)) {
+          sink_(std::move(sink)),
+          byte_cost_(std::move(byte_cost)) {
         validate(config_);
         if (!source_ || !transform_ || !sink_) {
             throw std::invalid_argument("Pipeline callables must not be empty");
+        }
+        if (config_.max_in_flight_bytes > 0 && !byte_cost_) {
+            throw std::invalid_argument("Pipeline byte budget requires a byte-cost callback");
         }
     }
 
@@ -95,7 +130,14 @@ class Pipeline {
 
         BoundedQueue<detail::WorkItem<Input>> input_queue(config_.queue_capacity);
         BoundedQueue<detail::WorkItem<Output>> output_queue(config_.queue_capacity);
-        CreditWindow credits(config_.max_in_flight);
+        CreditWindow item_credits(config_.max_in_flight);
+
+        std::unique_ptr<CreditWindow> byte_credits;
+        CreditWindow* byte_window = nullptr;
+        if (config_.max_in_flight_bytes > 0) {
+            byte_credits = std::make_unique<CreditWindow>(config_.max_in_flight_bytes);
+            byte_window = byte_credits.get();
+        }
 
         std::mutex error_mutex;
         std::exception_ptr first_error;
@@ -126,7 +168,7 @@ class Pipeline {
                 workers.emplace_back([&] {
                     try {
                         while (auto item = input_queue.pop(stop)) {
-                            detail::CreditGuard guard(credits);
+                            detail::CreditGuard guard(item_credits, byte_window, item->byte_weight);
                             if (stop.stop_requested()) {
                                 break;
                             }
@@ -136,7 +178,11 @@ class Pipeline {
                                 break;
                             }
                             if (!output_queue.push(
-                                    detail::WorkItem<Output>{item->sequence, std::move(output)},
+                                    detail::WorkItem<Output>{
+                                        item->sequence,
+                                        item->byte_weight,
+                                        std::move(output),
+                                    },
                                     stop)) {
                                 break;
                             }
@@ -149,14 +195,18 @@ class Pipeline {
             }
 
             sink_thread = std::thread([&] {
-                std::map<std::uint64_t, Output> reorder;
+                struct Pending {
+                    std::size_t byte_weight;
+                    Output value;
+                };
+
+                std::map<std::uint64_t, Pending> reorder;
                 std::uint64_t next_sequence = 0;
 
                 auto release_reorder = [&] {
-                    for (auto& [sequence, value] : reorder) {
+                    for (auto& [sequence, pending] : reorder) {
                         (void)sequence;
-                        (void)value;
-                        credits.release();
+                        detail::CreditGuard guard(item_credits, byte_window, pending.byte_weight);
                     }
                     reorder.clear();
                 };
@@ -177,15 +227,16 @@ class Pipeline {
                             if (it == reorder.end()) {
                                 break;
                             }
-                            auto value = std::move(it->second);
+                            auto pending = std::move(it->second);
                             reorder.erase(it);
-                            detail::CreditGuard guard(credits);
-                            commit(next_sequence, std::move(value));
+                            detail::CreditGuard guard(item_credits, byte_window,
+                                                      pending.byte_weight);
+                            commit(next_sequence, std::move(pending.value));
                         }
                     };
 
                     while (auto item = output_queue.pop(stop)) {
-                        detail::CreditGuard guard(credits);
+                        detail::CreditGuard guard(item_credits, byte_window, item->byte_weight);
                         if (item->sequence < next_sequence) {
                             throw std::logic_error("ordered sink received a duplicate sequence");
                         }
@@ -193,8 +244,8 @@ class Pipeline {
                             commit(item->sequence, std::move(item->value));
                             drain_reorder();
                         } else {
-                            const auto [it, inserted] =
-                                reorder.emplace(item->sequence, std::move(item->value));
+                            const auto [it, inserted] = reorder.emplace(
+                                item->sequence, Pending{item->byte_weight, std::move(item->value)});
                             (void)it;
                             if (!inserted) {
                                 throw std::logic_error(
@@ -243,16 +294,27 @@ class Pipeline {
         std::uint64_t sequence = 0;
         try {
             while (!stop.stop_requested()) {
-                if (!credits.acquire(stop)) {
+                if (!item_credits.acquire(1, stop)) {
                     break;
                 }
-                detail::CreditGuard guard(credits);
+                detail::CreditGuard guard(item_credits);
 
                 auto input = source_(stop);
                 if (!input) {
                     break;
                 }
-                if (!input_queue.push(detail::WorkItem<Input>{sequence, std::move(*input)}, stop)) {
+
+                std::size_t byte_weight = 0;
+                if (byte_window != nullptr) {
+                    byte_weight = byte_cost_(*input);
+                    if (!byte_window->acquire(byte_weight, stop)) {
+                        break;
+                    }
+                    guard.attach_bytes(*byte_window, byte_weight);
+                }
+
+                if (!input_queue.push(
+                        detail::WorkItem<Input>{sequence, byte_weight, std::move(*input)}, stop)) {
                     break;
                 }
 
@@ -272,15 +334,17 @@ class Pipeline {
         sink_thread.join();
 
         // Release credits for items that were never committed. This keeps the
-        // credit window meaningful for diagnostics after early cancellation.
-        while (auto item = input_queue.pop()) {
-            (void)item;
-            credits.release();
-        }
-        while (auto item = output_queue.pop()) {
-            (void)item;
-            credits.release();
-        }
+        // credit windows meaningful for diagnostics after early cancellation.
+        auto release_remaining = [&](auto& queue) {
+            while (auto item = queue.pop()) {
+                item_credits.release();
+                if (byte_window != nullptr) {
+                    byte_window->release(item->byte_weight);
+                }
+            }
+        };
+        release_remaining(input_queue);
+        release_remaining(output_queue);
 
         std::exception_ptr error;
         {
@@ -292,7 +356,9 @@ class Pipeline {
             .source_items = source_items.load(std::memory_order_relaxed),
             .transformed_items = transformed_items.load(std::memory_order_relaxed),
             .committed_items = committed_items.load(std::memory_order_relaxed),
-            .in_flight_high_water = credits.high_water(),
+            .in_flight_high_water = item_credits.high_water(),
+            .in_flight_bytes_high_water =
+                byte_credits ? byte_credits->high_water() : std::size_t{0},
             .reorder_high_water = reorder_high_water.load(std::memory_order_relaxed),
             .input_queue = input_queue.stats(),
             .output_queue = output_queue.stats(),
@@ -318,6 +384,7 @@ class Pipeline {
     Source source_;
     Transform transform_;
     Sink sink_;
+    ByteCost byte_cost_;
 };
 
 }  // namespace parakit

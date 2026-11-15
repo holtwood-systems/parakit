@@ -68,7 +68,8 @@ Ordered Sink
 ```
 
 - Source 在调用线程执行，负责产生 `std::optional<Input>`；`nullopt` 表示正常结束。
-- 每个 item 在进入输入队列前取得一个 in-flight credit。
+- 每个 item 在进入输入队列前取得一个 item credit；启用字节预算时同时取得 byte credit。
+- Source-local item 不计入预算：source 必须先产生 item 才能计算代价，因此最多有一个 item 暂时位于预算之外。
 - Transform 在 N 个 worker 中乱序执行。
 - Output 进入输出队列时携带 source 分配的单调 sequence。
 - Sink 是单线程，按 sequence 提交；乱序结果进入 reorder map。
@@ -78,14 +79,31 @@ Ordered Sink
 
 ## 4. 内存模型
 
-`max_in_flight` 是总在途配额，覆盖：
+有两层在途预算：
+
+- `max_in_flight`：item 数量上限；
+- `max_in_flight_bytes`：字节数上限，0 表示关闭。
+
+两者都覆盖：
 
 - 输入队列中的 item；
 - 正在 transform 的 item；
 - 输出队列中的 item；
 - reorder map 中等待缺口的 item。
 
-因此 reorder 窗口不会在队列深度之外隐式无限增长。队列容量和 `max_in_flight` 应一起配置；`max_in_flight` 通常应大于 `2 * queue_capacity`，但库不做强制。
+启用字节预算时，`Pipeline` 需要第 5 个参数 `ByteCost`：
+
+```cpp
+using ByteCost = std::function<std::size_t(const Input&)>;
+```
+
+该回调必须返回 item 在流水线中的**峰值内存上界**，而不只是输入对象的当前大小。若 transform 会扩张数据，回调必须把输出峰值也计入。若单个 item 的 cost 大于 `max_in_flight_bytes`，`CreditWindow` 会抛出明确错误，不会无限等待。
+
+Source-local item 不计入预算：source 在取得 byte credit 前必须先生成 item，因此最多有一个 item 暂时位于预算之外。这是明确边界，不是隐式泄漏。
+
+该预算是 **item 峰值内存预算**，不是进程 RSS 上限。allocator 开销、队列元数据、线程栈、日志/监控缓冲和 source-local item 都不在这个数字内。
+
+因此 reorder 窗口不会在队列深度之外隐式无限增长。`max_in_flight` 通常应大于 `2 * queue_capacity`，但库不做强制。
 
 ## 5. 取消与错误
 
@@ -110,14 +128,26 @@ Ordered Sink
 
 item 粒度非常重要：应使用 batch，而不是单条记录。每 item 一次 `std::function` 调用、一次队列同步和一次 reorder map 操作；单条记录粒度会让这些固定成本主导吞吐。
 
-如果未来需要多阶段流水线，优先通过组合两个 `Pipeline` 或在 stage 内完成批处理来实现，而不是马上引入通用 DAG。
+### 嵌套并行策略
+
+默认只使用一层并行：
+
+- `Pipeline` 使用固定 `std::thread` worker；
+- `parallel_for` 使用 oneTBB。
+
+不要在 Pipeline 的 transform 内再调用 oneTBB `parallel_for`。两套机制叠加会造成线程 oversubscription，而且当前没有共享 `task_arena` 来约束并发预算。如果确实需要嵌套，优先把 stage workers 设置为 1，把数据并行放在 stage 外层，或等待后续的共享执行器设计。
+
+### 多阶段边界
+
+当前 `Pipeline` 是单阶段。多阶段优先通过组合两个 `Pipeline` 或在 stage 内完成批处理来实现；真正的多阶段 `StagePipeline<T>` 在 v0.3 候选范围，不在当前 API 中。
 
 ## 7. 可观测性
 
 `PipelineMetrics` 当前提供：
 
 - source/transform/committed 计数；
-- in-flight 高水位；
+- item 在途高水位；
+- 字节在途高水位（启用字节预算时）；
 - reorder 高水位；
 - 输入/输出队列的 push/pop 次数、阻塞次数和高水位。
 
@@ -126,9 +156,10 @@ item 粒度非常重要：应使用 batch，而不是单条记录。每 item 一
 ## 8. 测试策略
 
 - `BoundedQueueTest`：FIFO、close 排空、stop 唤醒阻塞 push/pop。
-- `PipelineTest`：乱序完成但保序提交、transform/sink 错误传播、外部取消、move-only payload、in-flight/reorder 上界。
-- `ExecutorTest`：Sequential 覆盖所有索引、oneTBB 结果一致、异常传播。
-- 后续补充 ASan/UBSan/TSan 和真实 workload benchmark。
+- `CreditWindowTest`：item/字节权重、高水位、阻塞 acquire、stop 唤醒、超预算拒绝。
+- `PipelineTest`：乱序完成但保序提交、source/transform/sink 错误传播、外部取消、move-only payload、item/字节/reorder 上界。
+- `ExecutorTest`：Sequential 覆盖所有索引、oneTBB 结果一致、异常传播、无 TBB 回退。
+- ASan/UBSan/TSan 与 read-batch 合成测序负载基准已建立；后续补 fuzz、多阶段和真实 FASTQ 接入。
 
 ## 9. 非目标
 

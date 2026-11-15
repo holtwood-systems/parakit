@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <stdexcept>
 #include <stop_token>
 #include <thread>
 
@@ -60,5 +61,36 @@ TEST(CreditWindowTest, StopWakesBlockedAcquire) {
     EXPECT_FALSE(acquired.load(std::memory_order_relaxed));
     EXPECT_EQ(window.in_flight(), 1u);
     window.release();
+    EXPECT_EQ(window.in_flight(), 0u);
+}
+
+TEST(CreditWindowTest, SupportsWeightedCredits) {
+    parakit::CreditWindow window(10);
+
+    EXPECT_TRUE(window.acquire(4));
+    EXPECT_TRUE(window.acquire(6));
+    EXPECT_EQ(window.in_flight(), 10u);
+    EXPECT_EQ(window.high_water(), 10u);
+
+    window.release(4);
+    EXPECT_EQ(window.in_flight(), 6u);
+
+    window.release(6);
+    EXPECT_EQ(window.in_flight(), 0u);
+}
+
+TEST(CreditWindowTest, ZeroWeightDoesNotConsumeBudget) {
+    parakit::CreditWindow window(1);
+
+    EXPECT_TRUE(window.acquire(0));
+    EXPECT_EQ(window.in_flight(), 0u);
+    window.release(0);
+    EXPECT_EQ(window.in_flight(), 0u);
+}
+
+TEST(CreditWindowTest, RejectsWeightAboveMaximum) {
+    parakit::CreditWindow window(8);
+
+    EXPECT_THROW(static_cast<void>(window.acquire(9)), std::invalid_argument);
     EXPECT_EQ(window.in_flight(), 0u);
 }

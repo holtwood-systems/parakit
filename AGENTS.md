@@ -37,6 +37,7 @@ oneTBB 后端的 TSan 目前报告系统 TBB 内部竞争，不能作为通过�
 cmake -S . -B build-bench -G Ninja -DCMAKE_BUILD_TYPE=Release -DPARAKIT_BUILD_BENCHMARKS=ON
 cmake --build build-bench
 ./build-bench/benchmarks/parakit_pipeline_benchmark
+./build-bench/benchmarks/parakit_read_batch_benchmark
 ```
 
 ## 设计约束
@@ -49,5 +50,8 @@ cmake --build build-bench
 - 新后端必须通过同一组契约测试，且不能改变默认语义。
 - 性能改动必须先有可复现 benchmark；不要用单次噪声运行外推收益。
 - 流水线 item 应是 batch，不应是单条记录；否则队列和类型擦除开销会主导。
+- `max_in_flight_bytes` 的 `ByteCost` 必须返回 item 在流水线中的峰值内存上界；低估会破坏内存保证。
+- source-local item 不计入字节预算；不要把它当成零成本。
+- 默认只使用一层并行：不要在 Pipeline transform 内再调用 oneTBB `parallel_for`；需要嵌套时先明确并发预算。
 - `transform` 可能被多个 worker 并发调用，必须线程安全；长时间计算应检查 stop token。
 - 静态检查、单测、sanitizer 和 benchmark 分开报告，不把静态检查等同于运行态正确。

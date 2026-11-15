@@ -14,10 +14,10 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-结果：17/17 通过。覆盖：
+结果：23/23 通过。覆盖：
 
 - 有界队列 FIFO、close 排空、stop 唤醒阻塞 push/pop；
-- CreditWindow 高水位、阻塞 acquire、stop 唤醒；
+- CreditWindow item/字节权重、高水位、阻塞 acquire、stop 唤醒、超预算拒绝；
 - Sequential 索引覆盖；
 - oneTBB 求和一致、body 异常传播；
 - 流水线乱序完成但保序提交；
@@ -25,7 +25,9 @@ ctest --test-dir build --output-on-failure
 - 非法配置拒绝；
 - 外部取消；
 - move-only payload；
-- in-flight / reorder 上界。
+- item/字节 in-flight 与 reorder 上界；
+- 字节预算缺少 cost 回调时拒绝；
+- 单个 item 超过字节预算时返回明确错误。
 
 ## 2. GCC Release，无 TBB 回退
 
@@ -37,7 +39,7 @@ cmake --build build-gcc
 ctest --test-dir build-gcc --output-on-failure
 ```
 
-结果：16/16 通过。该环境没有找到 TBB，因此只编译 Sequential 后端；oneTBB 条件测试未运行，并验证了选择 oneTBB 后端时会抛出明确错误。
+结果：22/22 通过。该环境没有找到 TBB，因此只编译 Sequential 后端；oneTBB 条件测试未运行，并验证了选择 oneTBB 后端时会抛出明确错误。
 
 ## 3. ASan + UBSan
 
@@ -52,7 +54,7 @@ ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 \
   ctest --test-dir build-asan --output-on-failure
 ```
 
-结果：17/17 通过，未发现 ASan/UBSan 报告。
+结果：23/23 通过，未发现 ASan/UBSan 报告。
 
 ## 4. TSan：流水线路径
 
@@ -68,7 +70,7 @@ TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 \
   ctest --test-dir build-tsan-notbb --output-on-failure
 ```
 
-结果：16/16 通过。覆盖 BoundedQueue、CreditWindow、Pipeline 的取消/错误/保序路径，以及无 TBB 时的回退错误。
+结果：22/22 通过。覆盖 BoundedQueue、CreditWindow、Pipeline 的取消/错误/保序路径，以及无 TBB 时的回退错误。
 
 ## 5. TSan：oneTBB 后端未验证干净
 
@@ -81,17 +83,38 @@ TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 \
 - 需要在带 TSan 插桩的 oneTBB 构建或受控环境中复核，之后再决定是否加 suppression；
 - 在此之前，TSan 门禁只覆盖 Sequential 后端和流水线核心。
 
-## 6. 微基准观察
+## 6. 微基准观察（不可作为扩展性结论）
 
-在 WSL2 + Ryzen 7 5800H 上运行 `benchmarks/parakit_pipeline_benchmark`，同一配置多次运行吞吐波动明显，`workers=1/2/4/8` 不是单调变化。该机器的 load average 在测试时约为 4，且此前本地项目已记录 WSL2 吞吐波动可达 ±20–85%。
+在 WSL2 + Ryzen 7 5800H 上运行 `benchmarks/parakit_read_batch_benchmark`，使用 100 万条 150bp 合成 read、4096 reads/batch、64 MiB 字节预算。单次运行结果：
 
-因此当前 benchmark **不用于证明扩展性**，只用于检查流水线是否能跑通和暴露明显的队列/调度异常。正式性能结论需要在固定频率、低负载的 Linux 主机上重复测量，并记录 batch size、queue capacity、max_in_flight、worker 数和 CPU 拓扑。
+| workers | bases/s | in_flight_bytes_high_water |
+|---:|---:|---:|
+| 1 | 1.33e9 | 12.45 MiB |
+| 2 | 2.05e9 | 4.75 MiB |
+| 4 | 1.98e9 | 3.56 MiB |
+| 8 | 2.10e9 | 3.56 MiB |
 
-## 7. 示例
+这组数字说明字节预算确实把在途字节限制在 64 MiB 以内，并且基准能跑通；**不能说明 8 workers 最优或扩展性如何**。同一配置多次运行波动明显，机器 load average 测试时约为 4，且此前本地项目已记录 WSL2 吞吐波动可达 ±20–85%。
+
+`parakit_pipeline_benchmark` 同样只用于检查流水线是否能跑通。正式性能结论需要在固定频率、低负载的 Linux 主机上重复测量，并记录 batch size、queue capacity、max_in_flight、max_in_flight_bytes、worker 数和 CPU 拓扑。
+
+## 7. 示例与基准
 
 ```bash
 ./build/examples/parakit_pipeline_example
 ./build/examples/parakit_parallel_for_example
+./build-bench/benchmarks/parakit_pipeline_benchmark
+./build-bench/benchmarks/parakit_read_batch_benchmark
 ```
 
-两者均正常运行；示例输出不作为性能证据。
+以上命令均正常运行；示例输出和单次基准数字不作为性能结论。
+
+## 8. CI 配置
+
+GitHub Actions 当前包含三个 job：
+
+- `build-and-test`：Ubuntu 24.04 Release 构建 + oneTBB（若可用）+ 全部测试；
+- `asan-ubsan`：Clang Debug + ASan/UBSan；
+- `tsan-pipeline`：Clang Debug + TSan，关闭 oneTBB，只验证流水线核心和 Sequential 后端。
+
+oneTBB 后端的 TSan 仍按第 5 节处理，不在 CI 中伪装为通过。

@@ -186,6 +186,66 @@ TEST(PipelineTest, SupportsMoveOnlyPayload) {
     }
 }
 
+TEST(PipelineTest, ByteBudgetBoundsInFlightBytes) {
+    constexpr std::size_t limit = 32;
+    std::vector<int> sink;
+
+    parakit::Pipeline<int, int> pipeline(
+        {.workers = 4, .queue_capacity = 4, .max_in_flight = 16, .max_in_flight_bytes = limit},
+        [next = 0](std::stop_token) mutable -> std::optional<int> {
+            if (next == 40) {
+                return std::nullopt;
+            }
+            return next++;
+        },
+        [](int value, std::stop_token) {
+            std::this_thread::sleep_for(1ms);
+            return value;
+        },
+        [&sink](int value) {
+            std::this_thread::sleep_for(1ms);
+            sink.push_back(value);
+        },
+        [](const int&) { return std::size_t{8}; });
+
+    const auto result = pipeline.run();
+
+    ASSERT_TRUE(result.status) << result.status.message();
+    EXPECT_EQ(sink.size(), 40u);
+    EXPECT_LE(result.metrics.in_flight_high_water, 16u);
+    EXPECT_LE(result.metrics.in_flight_bytes_high_water, limit);
+}
+
+TEST(PipelineTest, RejectsByteBudgetWithoutCostCallback) {
+    EXPECT_THROW(
+        (parakit::Pipeline<int, int>(
+            {.workers = 1, .queue_capacity = 1, .max_in_flight = 1, .max_in_flight_bytes = 16},
+            [](std::stop_token) -> std::optional<int> { return std::nullopt; },
+            [](int value, std::stop_token) { return value; }, [](int) {})),
+        std::invalid_argument);
+}
+
+TEST(PipelineTest, RejectsItemLargerThanByteBudget) {
+    std::vector<int> sink;
+
+    parakit::Pipeline<int, int> pipeline(
+        {.workers = 1, .queue_capacity = 2, .max_in_flight = 4, .max_in_flight_bytes = 16},
+        [next = 0](std::stop_token) mutable -> std::optional<int> {
+            if (next == 1) {
+                return std::nullopt;
+            }
+            return next++;
+        },
+        [](int value, std::stop_token) { return value; },
+        [&sink](int value) { sink.push_back(value); }, [](const int&) { return std::size_t{32}; });
+
+    const auto result = pipeline.run();
+
+    EXPECT_EQ(result.status.code(), parakit::StatusCode::error);
+    EXPECT_NE(result.status.message().find("weight exceeds"), std::string::npos);
+    EXPECT_TRUE(sink.empty());
+}
+
 TEST(PipelineTest, InFlightAndReorderWindowsAreBounded) {
     constexpr std::size_t limit = 4;
     std::vector<int> sink;

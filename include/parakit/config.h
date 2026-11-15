@@ -19,6 +19,9 @@ struct PipelineConfig {
     std::size_t workers = 1;
     std::size_t queue_capacity = 64;
     std::size_t max_in_flight = 256;
+    /// 0 disables the byte budget. When enabled, Pipeline requires a byte-cost
+    /// callback that returns an upper bound for the item's peak memory.
+    std::size_t max_in_flight_bytes = 0;
 };
 
 inline void validate(const ExecutorConfig& config) {
