@@ -17,6 +17,7 @@ add_executable(parakit_tests
     test_credit_window.cpp
     test_executor.cpp
     test_pipeline.cpp
+    test_stage_pipeline.cpp
 )
 
 target_link_libraries(parakit_tests PRIVATE parakit GTest::gtest_main)

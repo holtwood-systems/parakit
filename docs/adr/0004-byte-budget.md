@@ -37,4 +37,4 @@ Source-local item 不计入预算：source 在取得 byte credit 前必须先生
 - 优点：可以对可变大小 batch 设置真实的内存上限；item 预算和字节预算可以同时存在。
 - 代价：调用方必须提供保守的峰值估算；估算偏低会削弱保证。
 - 该预算只覆盖 item 的估算字节，不是进程 RSS 上限；allocator、队列元数据、线程栈和 source-local item 不在内。
-- 当前还没有按 stage 拆分字节预算；多阶段流水线需要在后续版本扩展。
+- `StagePipeline` 的所有 stage 共享同一份 byte credit，没有按 stage 单独分配字节池；如果未来需要独立配额，应单独立项并说明其调度语义。

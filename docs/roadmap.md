@@ -15,7 +15,7 @@
 
 ## v0.2
 
-本次推进：
+已完成：
 
 - 加权 `CreditWindow`；
 - `max_in_flight_bytes` 字节预算；
@@ -24,14 +24,31 @@
 - read-batch 合成测序负载基准；
 - 嵌套并行和多阶段边界文档化。
 
-## v0.3 候选
+## v0.3
 
-- 多阶段同类型 `StagePipeline<T>`；
-- 按 stage 拆分字节预算；
+已完成：
+
+- 同类型线性多阶段 `StagePipeline<T>`；
+- 每个 stage 独立 worker 数；
+- 所有 stage 共享 item/byte credit；
+- 共享 ordered sink 协议，避免单阶段/多阶段重复实现；
+- stage/sink 错误传播、外部取消、move-only payload 和内存上界测试；
+- 多阶段设计、ADR 和接入示例。
+
+仍明确不做：
+
+- 通用 DAG / 异构 stage；
+- 按 stage 独立分配字节池；
+- 动态改图；
+- 在 stage 内嵌套 oneTBB 数据并行。
+
+## v0.4 候选
+
 - `parallel_reduce`；
-- CI sanitizer 矩阵和多编译器矩阵；
 - 安装/导出规则；
-- 真实 FASTQ 工具的接入示例。
+- 真实 FASTQ 工具接入示例；
+- StagePipeline 的可复现性能基准；
+- CI 多编译器矩阵。
 
 ## v1.0 前提
 

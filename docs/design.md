@@ -36,9 +36,14 @@
   ├── parakit::parallel_for        # 规则数据并行
   │       └── oneTBB / Sequential
   │
-  └── parakit::Pipeline            # 流式有界流水线
-          ├── BoundedQueue
-          ├── CreditWindow
+  ├── parakit::Pipeline            # 单阶段流式有界流水线
+  │       ├── BoundedQueue
+  │       ├── CreditWindow
+  │       └── ordered sink
+  │
+  └── parakit::StagePipeline<T>    # 同类型线性多阶段流水线
+          ├── BoundedQueue × (stages + 1)
+          ├── CreditWindow（所有 stage 共享）
           └── ordered sink
 ```
 
@@ -77,6 +82,40 @@ Ordered Sink
 - 如果 source/transform/sink 抛异常，记录第一个异常并请求停止；`run()` 返回 `Status::error`。
 - 外部 `std::stop_token` 取消时，`run()` 返回 `Status::cancelled`。
 
+### 3.3 `StagePipeline<T>`
+
+当数据流的每个阶段都接收并返回同一种 payload 类型时，使用线性多阶段流水线：
+
+```text
+Source
+  │
+  ▼
+BoundedQueue<WorkItem<T>>[0]
+  │
+  ├── Stage 0 × N0
+  ▼
+BoundedQueue<WorkItem<T>>[1]
+  │
+  ├── Stage 1 × N1
+  ▼
+  ...
+  ▼
+BoundedQueue<WorkItem<T>>[stages]
+  │
+  ▼
+Ordered Sink
+```
+
+- `StagePipelineConfig` 只包含 `queue_capacity`、`max_in_flight` 和 `max_in_flight_bytes`；
+- 每个 `Stage` 自带 `workers` 和 `transform`，默认 1 个 worker；
+- 所有 stage 共享 item credit 和 byte credit；
+- 每个 stage 的输出队列都带背压；没有“全局无界排队”；
+- intermediate queue 的顺序不重要，source 分配的 sequence 才是唯一提交依据；
+- 只有最终 sink 需要 reorder；
+- 任意 stage/sink 出错都会请求内部 stop，并按 stage 顺序 join 所有 worker。
+
+明确不做异构 stage：如果前后阶段需要不同类型，优先拆成两个 `Pipeline`，而不是把 `StagePipeline` 扩成 DAG。
+
 ## 4. 内存模型
 
 有两层在途预算：
@@ -86,18 +125,19 @@ Ordered Sink
 
 两者都覆盖：
 
-- 输入队列中的 item；
-- 正在 transform 的 item；
-- 输出队列中的 item；
-- reorder map 中等待缺口的 item。
+- 所有队列中的 item；
+- 正在任意 stage transform 的 item；
+- 最终 sink 的 reorder map 中等待缺口的 item。
 
-启用字节预算时，`Pipeline` 需要第 5 个参数 `ByteCost`：
+对 `StagePipeline<T>` 来说，item credit 从 source 产生 item 开始，经过所有 intermediate queue 和 stage，直到最终 sink 提交或丢弃才释放。因此它约束的是整条链路的在途量，而不是某一条队列。
+
+启用字节预算时，`Pipeline` 需要第 5 个参数 `ByteCost`；`StagePipeline` 的 `ByteCost` 也覆盖全部 stage：
 
 ```cpp
 using ByteCost = std::function<std::size_t(const Input&)>;
 ```
 
-该回调必须返回 item 在流水线中的**峰值内存上界**，而不只是输入对象的当前大小。若 transform 会扩张数据，回调必须把输出峰值也计入。若单个 item 的 cost 大于 `max_in_flight_bytes`，`CreditWindow` 会抛出明确错误，不会无限等待。
+该回调必须返回 item 在流水线中的**峰值内存上界**，而不只是输入对象的当前大小。若 transform 会扩张数据，回调必须把输出峰值也计入。多阶段时，必须按所有 stage 中最坏时刻的峰值估算。若单个 item 的 cost 大于 `max_in_flight_bytes`，`CreditWindow` 会抛出明确错误，不会无限等待。
 
 Source-local item 不计入预算：source 在取得 byte credit 前必须先生成 item，因此最多有一个 item 暂时位于预算之外。这是明确边界，不是隐式泄漏。
 
@@ -122,7 +162,7 @@ Source-local item 不计入预算：source 在取得 byte credit 前必须先生
 
 ## 6. 拓扑
 
-`PipelineConfig::workers` 只控制 transform 并发度。source 是单线程，sink 是单线程。这样避免了“parser 扇出 = encoder 并发度”的机械绑定。
+`PipelineConfig::workers` 只控制单阶段 `Pipeline` 的 transform 并发度；`StagePipeline` 不使用全局 worker 数，每个 `Stage::workers` 独立控制该阶段并发度。source 是单线程，sink 是单线程。这样避免了“parser 扇出 = encoder 并发度”的机械绑定。
 
 `transform` 会被多个 worker 并发调用，因此必须线程安全；长时间计算应主动检查 `std::stop_token`。`source` 和 `sink` 各自只在单线程执行。
 
@@ -139,17 +179,19 @@ item 粒度非常重要：应使用 batch，而不是单条记录。每 item 一
 
 ### 多阶段边界
 
-当前 `Pipeline` 是单阶段。多阶段优先通过组合两个 `Pipeline` 或在 stage 内完成批处理来实现；真正的多阶段 `StagePipeline<T>` 在 v0.3 候选范围，不在当前 API 中。
+`Pipeline<Input, Output>` 仍是单阶段；同类型线性多阶段使用 `StagePipeline<T>`。`StagePipeline` 不支持异构 stage、动态图或 DAG。若需要不同 stage 的 payload 类型，优先组合两个 `Pipeline`，并把类型转换点放在它们之间。
+
+多阶段仍只使用一层并行：每个 stage 的 worker 是固定 `std::thread`，不应在 stage transform 内再启动 oneTBB 数据并行。
 
 ## 7. 可观测性
 
 `PipelineMetrics` 当前提供：
 
-- source/transform/committed 计数；
+- source/transform/committed 计数；`StagePipeline::transformed_items` 是所有 stage 成功执行次数之和；
 - item 在途高水位；
 - 字节在途高水位（启用字节预算时）；
 - reorder 高水位；
-- 输入/输出队列的 push/pop 次数、阻塞次数和高水位。
+- 输入/输出队列的 push/pop 次数、阻塞次数和高水位。`StagePipeline` 只暴露首尾队列，intermediate queue 不单独列出。
 
 这些指标用于发现背压、线程拓扑和 reorder 窗口问题，不用于精确性能归因。性能结论必须来自可复现 benchmark。
 
@@ -158,8 +200,9 @@ item 粒度非常重要：应使用 batch，而不是单条记录。每 item 一
 - `BoundedQueueTest`：FIFO、close 排空、stop 唤醒阻塞 push/pop。
 - `CreditWindowTest`：item/字节权重、高水位、阻塞 acquire、stop 唤醒、超预算拒绝。
 - `PipelineTest`：乱序完成但保序提交、source/transform/sink 错误传播、外部取消、move-only payload、item/字节/reorder 上界。
+- `StagePipelineTest`：多 stage 乱序保序、每 stage worker 限制、source/中间 stage/sink 错误传播、外部取消、move-only payload、item/字节/reorder 上界、非法配置。
 - `ExecutorTest`：Sequential 覆盖所有索引、oneTBB 结果一致、异常传播、无 TBB 回退。
-- ASan/UBSan/TSan 与 read-batch 合成测序负载基准已建立；后续补 fuzz、多阶段和真实 FASTQ 接入。
+- ASan/UBSan/TSan 与 read-batch 合成测序负载基准已建立；后续补 fuzz、真实 FASTQ 接入和独立的 StagePipeline 基准。
 
 ## 9. 非目标
 
