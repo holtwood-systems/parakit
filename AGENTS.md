@@ -1,0 +1,53 @@
+# parakit 开发约定
+
+## 构建与验证
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+Release 构建：
+
+```bash
+cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-release
+ctest --test-dir build-release --output-on-failure
+```
+
+TSan（只验证流水线和 Sequential 后端）：
+```bash
+cmake -S . -B build-tsan -G Ninja \
+  -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_CXX_COMPILER=clang++ \
+  -DPARAKIT_ENABLE_TBB=OFF \
+  -DCMAKE_CXX_FLAGS='-fsanitize=thread -fno-omit-frame-pointer' \
+  -DCMAKE_EXE_LINKER_FLAGS='-fsanitize=thread'
+cmake --build build-tsan
+TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 \
+  ctest --test-dir build-tsan --output-on-failure
+```
+
+oneTBB 后端的 TSan 目前报告系统 TBB 内部竞争，不能作为通过证据；详见 `docs/verification.md`。
+
+微基准：
+
+```bash
+cmake -S . -B build-bench -G Ninja -DCMAKE_BUILD_TYPE=Release -DPARAKIT_BUILD_BENCHMARKS=ON
+cmake --build build-bench
+./build-bench/benchmarks/parakit_pipeline_benchmark
+```
+
+## 设计约束
+
+- 不做通用 DAG 调度器；流水线并发只围绕有界队列、保序提交和背压。
+- 不引入 lock-free MPMC；mutex + condition variable 对粗粒度 batch 足够。
+- 异步 I/O、GPU、MPI、协程调度器都不属于首版范围。
+- 不 detach 线程；`run()` 返回前必须 join。
+- 错误必须传播到调用方，不允许 worker 异常触发 `std::terminate`。
+- 新后端必须通过同一组契约测试，且不能改变默认语义。
+- 性能改动必须先有可复现 benchmark；不要用单次噪声运行外推收益。
+- 流水线 item 应是 batch，不应是单条记录；否则队列和类型擦除开销会主导。
+- `transform` 可能被多个 worker 并发调用，必须线程安全；长时间计算应检查 stop token。
+- 静态检查、单测、sanitizer 和 benchmark 分开报告，不把静态检查等同于运行态正确。

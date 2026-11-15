@@ -1,0 +1,118 @@
+# parakit
+
+**轻量、够用的 C++ 并行加速脚手架。**
+
+`parakit` 不试图成为通用任务调度器、分布式运行时或 GPU 框架。它只沉淀高性能流水线项目反复需要的几件事：
+
+- 有界背压；
+- 保序提交；
+- 协作取消；
+- 错误传播；
+- 在途内存上限；
+- 独立的 worker 拓扑；
+- 可观测性。
+
+生产路径的 CPU 数据并行交给 [oneTBB](https://github.com/uxlfoundation/oneTBB)，`parakit` 只负责 oneTBB 没有直接替应用解决的问题。`ExecutorConfig` 默认选择 Sequential，避免隐式依赖；需要并行时显式选择 `Backend::one_tbb`。
+
+## 状态
+
+这是初始脚手架，API 尚无稳定性承诺。当前包含：
+
+- `BoundedQueue<T>`：mutex + condition variable 的有界 MPMC 队列；
+- `CreditWindow`：覆盖队列、worker 和 reorder 等待区的在途配额；
+- `Pipeline<Input, Output>`：Source → Transform × N → ordered Sink；
+- `parallel_for`：Sequential 与 oneTBB 两个后端；
+- 契约测试、示例和微基准。
+
+## 快速开始
+
+依赖：
+
+- CMake 3.24+
+- Ninja
+- 支持 C++20 的编译器
+- oneTBB（可选；没有时只保留 Sequential 后端）
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+cmake --build build
+ctest --test-dir build --output-on-failure
+./build/examples/parakit_pipeline_example
+```
+
+如果系统没有安装 oneTBB，构建会给出 warning，并只编译 Sequential 后端。生产路径建议安装 oneTBB。
+
+## 最小示例
+
+```cpp
+#include <parakit/pipeline.h>
+
+#include <optional>
+#include <stop_token>
+
+parakit::Pipeline<int, int> pipeline(
+    {.workers = 4, .queue_capacity = 16, .max_in_flight = 64},
+    [next = 0](std::stop_token) mutable -> std::optional<int> {
+        if (next == 1000) {
+            return std::nullopt;
+        }
+        return next++;
+    },
+    [](int value, std::stop_token) { return value * value; },
+    [](int value) { /* 有序提交 */ });
+
+auto result = pipeline.run();
+if (!result.status) {
+    // result.status.message()
+}
+```
+
+`Pipeline` 的 `Input` 和 `Output` 可以是 move-only 类型。请把 **batch** 作为 item 类型，不要把单条记录作为 item；类型擦除发生在每个 item 的边界，批量化可以摊薄这部分成本。
+
+## 设计边界
+
+首版明确不做：
+
+- 通用 DAG 调度器；
+- 分布式 / MPI；
+- GPU / CUDA / SYCL；
+- 异步 I/O / `io_uring`；
+- lock-free MPMC；
+- 协程调度器；
+- 插件系统；
+- 稳定 ABI；
+- 多后端矩阵。
+
+首版只维护两个后端：
+
+- `Sequential`：确定性基线、无 TBB 环境回退；
+- `oneTBB`：生产路径。
+
+## 核心契约
+
+1. **有界内存**：每条队列有容量，`max_in_flight` 覆盖队列、worker 和 reorder 等待区。
+2. **保序提交**：source 分配单调 sequence，sink 默认按序提交。
+3. **协作取消**：`std::stop_token` 贯穿 source、worker 和 sink；阻塞 push/pop 会被唤醒。
+4. **错误传播**：第一个异常停止 source 并传播到 `run()`；已提交结果保持前缀一致。
+5. **拓扑独立**：`workers` 是 transform 并发度，不与 source/queue 容量绑定。
+6. **不 detach 线程**：`run()` 返回前 join 所有 worker。
+
+## 文档
+
+- [设计说明](docs/design.md)
+- [调研记录](docs/research.md)
+- [ADR-0001：范围](docs/adr/0001-scope.md)
+- [ADR-0002：后端](docs/adr/0002-backend.md)
+- [ADR-0003：流水线契约](docs/adr/0003-pipeline-contract.md)
+- [开发约定](AGENTS.md)
+- [验证记录](docs/verification.md)
+
+## 验证状态
+
+当前已验证：Clang Debug + oneTBB 17/17、GCC Release 无 TBB 回退 16/16、ASan/UBSan 17/17、Sequential 与 Pipeline 的 TSan 16/16。
+
+oneTBB 后端的 TSan 目前未能确认干净：系统 oneTBB 2021.11 会在 `tbb::detail::d1::auto_partitioner` 内部报告数据竞争。详细边界见 [验证记录](docs/verification.md)。
+
+## 许可
+
+未决定。添加许可证前不要将该仓库作为公开发布依赖。
