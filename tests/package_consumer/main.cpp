@@ -1,5 +1,5 @@
 #include <parakit/executor.h>
-#include <parakit/stage_pipeline.h>
+#include <parakit/pipeline.h>
 
 #include <cstdint>
 #include <iostream>
@@ -17,16 +17,15 @@ int main() {
         [](std::uint64_t left, std::uint64_t right) { return left + right; },
         parakit::ExecutorConfig{.backend = parakit::Backend::sequential, .grain_size = 64});
 
-    parakit::StagePipeline<int> pipeline(
-        {.queue_capacity = 4, .max_in_flight = 8},
+    parakit::Pipeline<int, int> pipeline(
+        {.workers = 2, .queue_capacity = 4, .max_in_flight = 8},
         [next = 0](std::stop_token) mutable -> std::optional<int> {
             if (next == 4) {
                 return std::nullopt;
             }
             return next++;
         },
-        {{.workers = 2, .transform = [](int value, std::stop_token) { return value + 1; }}},
-        [](int) {});
+        [](int value, std::stop_token) { return value + 1; }, [](int) {});
 
     const auto result = pipeline.run();
     if (!result.status) {

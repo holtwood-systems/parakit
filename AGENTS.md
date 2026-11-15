@@ -38,15 +38,12 @@ cmake -S . -B build-bench -G Ninja -DCMAKE_BUILD_TYPE=Release -DPARAKIT_BUILD_BE
 cmake --build build-bench
 ./build-bench/benchmarks/parakit_pipeline_benchmark
 ./build-bench/benchmarks/parakit_read_batch_benchmark
-./build-bench/benchmarks/parakit_stage_pipeline_benchmark
 ```
 
 ## 设计约束
 
 - 不做通用 DAG 调度器；流水线并发只围绕有界队列、保序提交和背压。
-- `StagePipeline<T>` 只支持同类型、固定线性 stage；不要把它扩成异构 DAG 或动态图。
-- `StagePipeline` 的每个 stage 独立设置 worker 数；不要重新引入全局 worker 字段。
-- `StagePipeline` 的所有 stage 共享同一份 item/byte credit；不要按 stage 复制一套无协调的预算窗口。
+- 只维护一个通用 `Pipeline<Input, Output>`；多阶段由调用方组合，不重新引入专用多阶段/异构 stage API。
 - 不引入 lock-free MPMC；mutex + condition variable 对粗粒度 batch 足够。
 - 异步 I/O、GPU、MPI、协程调度器都不属于首版范围。
 - 不 detach 线程；`run()` 返回前必须 join。
@@ -59,7 +56,7 @@ cmake --build build-bench
 - 流水线 item 应是 batch，不应是单条记录；否则队列和类型擦除开销会主导。
 - `max_in_flight_bytes` 的 `ByteCost` 必须返回 item 在流水线中的峰值内存上界；低估会破坏内存保证。
 - source-local item 不计入字节预算；不要把它当成零成本。
-- 默认只使用一层并行：不要在 Pipeline/StagePipeline 的 transform 内再调用 oneTBB `parallel_for`；需要嵌套时先明确并发预算。
+- 默认只使用一层并行：不要在 Pipeline transform 内再调用 oneTBB `parallel_for`；需要嵌套时先明确并发预算。
 - `transform` 可能被多个 worker 并发调用，必须线程安全；长时间计算应检查 stop token。
 - 安装/导出改动必须用独立 package consumer 验证 `find_package(parakit CONFIG REQUIRED)`，不能只验证源码内构建。
 - 静态检查、单测、sanitizer 和 benchmark 分开报告，不把静态检查等同于运行态正确。

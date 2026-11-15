@@ -24,15 +24,6 @@ struct PipelineConfig {
     std::size_t max_in_flight_bytes = 0;
 };
 
-/// Shared bounds for StagePipeline. Worker counts belong to each Stage rather
-/// than to this config, so there is no global worker field to misread.
-struct StagePipelineConfig {
-    std::size_t queue_capacity = 64;
-    std::size_t max_in_flight = 256;
-    /// 0 disables the byte budget.
-    std::size_t max_in_flight_bytes = 0;
-};
-
 inline void validate(const ExecutorConfig& config) {
     if (config.grain_size == 0) {
         throw std::invalid_argument("ExecutorConfig::grain_size must be greater than zero");
@@ -48,16 +39,6 @@ inline void validate(const PipelineConfig& config) {
     }
     if (config.max_in_flight == 0) {
         throw std::invalid_argument("PipelineConfig::max_in_flight must be greater than zero");
-    }
-}
-
-inline void validate(const StagePipelineConfig& config) {
-    if (config.queue_capacity == 0) {
-        throw std::invalid_argument(
-            "StagePipelineConfig::queue_capacity must be greater than zero");
-    }
-    if (config.max_in_flight == 0) {
-        throw std::invalid_argument("StagePipelineConfig::max_in_flight must be greater than zero");
     }
 }
 

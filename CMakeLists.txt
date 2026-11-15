@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(parakit VERSION 0.4.0 LANGUAGES CXX)
+project(parakit VERSION 0.5.0 LANGUAGES CXX)
 
 option(PARAKIT_ENABLE_TBB "Enable the oneTBB execution backend" ON)
 option(PARAKIT_BUILD_TESTS "Build the test suite" ON)

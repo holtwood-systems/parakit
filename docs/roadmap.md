@@ -28,7 +28,7 @@
 
 已完成：
 
-- 同类型线性多阶段 `StagePipeline<T>`；
+- 同类型线性多阶段 `StagePipeline<T>`（实验后于 v0.5 移除）；
 - 每个 stage 独立 worker 数；
 - 所有 stage 共享 item/byte credit；
 - 共享 ordered sink 协议，避免单阶段/多阶段重复实现；
@@ -49,7 +49,7 @@
 - `parallel_reduce` identity + associative combine；
 - CMake 安装、导出和 `find_package(parakit CONFIG REQUIRED)`；
 - 独立 package consumer 验证；
-- StagePipeline 可复现 smoke benchmark；
+- StagePipeline smoke benchmark（后随 API 移除）；
 - CI 多编译器矩阵和 package-consumer job。
 
 明确不做：
@@ -58,7 +58,17 @@
 - per-element future / 异步 reduce；
 - 非结合归约的顺序保证。
 
-## v0.5 候选
+## v0.5
+
+已完成：
+
+- 移除专用 `StagePipeline<T>` / `StagePipelineConfig`；
+- 只保留一个通用 `Pipeline<Input, Output>`；
+- 多阶段改为调用方组合 `Pipeline` 或在单 transform 内完成；
+- 删除多阶段专用测试、示例、基准和 ADR；
+- 保留 `parallel_for` / `parallel_reduce`、可选字节预算和安装/导出。
+
+## v0.6 候选
 
 - `parallel_reduce` 性能基准；
 - fuzz / 更长压力测试；
