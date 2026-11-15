@@ -42,13 +42,28 @@
 - 动态改图；
 - 在 stage 内嵌套 oneTBB 数据并行。
 
-## v0.4 候选
+## v0.4
 
-- `parallel_reduce`；
-- 安装/导出规则；
+已完成：
+
+- `parallel_reduce` identity + associative combine；
+- CMake 安装、导出和 `find_package(parakit CONFIG REQUIRED)`；
+- 独立 package consumer 验证；
+- StagePipeline 可复现 smoke benchmark；
+- CI 多编译器矩阵和 package-consumer job。
+
+明确不做：
+
 - 真实 FASTQ 工具接入示例；
-- StagePipeline 的可复现性能基准；
-- CI 多编译器矩阵。
+- per-element future / 异步 reduce；
+- 非结合归约的顺序保证。
+
+## v0.5 候选
+
+- `parallel_reduce` 性能基准；
+- fuzz / 更长压力测试；
+- 安装包多平台验证（MSVC / macOS）；
+- 至少一个现有项目的真实接入验证。
 
 ## v1.0 前提
 

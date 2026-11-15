@@ -2,6 +2,7 @@
 #include <parakit/executor.h>
 
 #include <atomic>
+#include <cstdint>
 #include <stdexcept>
 #include <vector>
 
@@ -63,6 +64,112 @@ TEST(ExecutorTest, TbbPropagatesBodyException) {
                 }
             },
             parakit::ExecutorConfig{.backend = parakit::Backend::one_tbb, .grain_size = 1}),
+        std::runtime_error);
+}
+#endif
+
+TEST(ExecutorTest, SequentialReduceMatchesExpectedSum) {
+    constexpr std::size_t count = 10000;
+
+    const auto sum = parakit::parallel_reduce<std::uint64_t>(
+        count, 0,
+        [](std::size_t begin, std::size_t end, std::uint64_t& accumulator) {
+            for (std::size_t index = begin; index < end; ++index) {
+                accumulator += index;
+            }
+        },
+        [](std::uint64_t left, std::uint64_t right) { return left + right; },
+        parakit::ExecutorConfig{.backend = parakit::Backend::sequential, .grain_size = 64});
+
+    const std::uint64_t n = count - 1;
+    EXPECT_EQ(sum, n * (n + 1) / 2);
+}
+
+TEST(ExecutorTest, ReduceSupportsCustomAccumulator) {
+    struct Accumulator {
+        std::uint64_t sum = 0;
+        std::size_t count = 0;
+    };
+
+    constexpr std::size_t count = 4096;
+    const auto result = parakit::parallel_reduce<Accumulator>(
+        count, {},
+        [](std::size_t begin, std::size_t end, Accumulator& accumulator) {
+            for (std::size_t index = begin; index < end; ++index) {
+                accumulator.sum += index;
+                ++accumulator.count;
+            }
+        },
+        [](Accumulator left, Accumulator right) {
+            left.sum += right.sum;
+            left.count += right.count;
+            return left;
+        },
+        parakit::ExecutorConfig{.backend = parakit::Backend::sequential, .grain_size = 128});
+
+    EXPECT_EQ(result.count, count);
+    const std::uint64_t n = count - 1;
+    EXPECT_EQ(result.sum, n * (n + 1) / 2);
+}
+
+TEST(ExecutorTest, ReduceEmptyRangeReturnsIdentity) {
+    const auto result = parakit::parallel_reduce<std::uint64_t>(
+        0, 42, [](std::size_t, std::size_t, std::uint64_t&) { FAIL(); },
+        [](std::uint64_t left, std::uint64_t right) { return left + right; },
+        parakit::ExecutorConfig{.backend = parakit::Backend::one_tbb, .grain_size = 32});
+
+    EXPECT_EQ(result, 42u);
+}
+
+TEST(ExecutorTest, ReduceRejectsEmptyCallables) {
+    EXPECT_THROW(
+        (parakit::parallel_reduce<std::uint64_t>(
+            10, 0, parakit::ReduceBody<std::uint64_t>{}, parakit::ReduceOp<std::uint64_t>{},
+            parakit::ExecutorConfig{.backend = parakit::Backend::sequential, .grain_size = 1})),
+        std::invalid_argument);
+}
+
+#ifndef PARAKIT_HAS_TBB
+TEST(ExecutorTest, ReduceOneTbbUnavailableThrows) {
+    EXPECT_THROW(
+        (parakit::parallel_reduce<std::uint64_t>(
+            1000, 0, [](std::size_t, std::size_t, std::uint64_t&) {},
+            [](std::uint64_t left, std::uint64_t right) { return left + right; },
+            parakit::ExecutorConfig{.backend = parakit::Backend::one_tbb, .grain_size = 1})),
+        std::runtime_error);
+}
+#endif
+
+#ifdef PARAKIT_HAS_TBB
+TEST(ExecutorTest, TbbReduceMatchesSequentialSum) {
+    constexpr std::size_t count = 100000;
+
+    const auto sum = parakit::parallel_reduce<std::uint64_t>(
+        count, 0,
+        [](std::size_t begin, std::size_t end, std::uint64_t& accumulator) {
+            for (std::size_t index = begin; index < end; ++index) {
+                accumulator += index;
+            }
+        },
+        [](std::uint64_t left, std::uint64_t right) { return left + right; },
+        parakit::ExecutorConfig{.backend = parakit::Backend::one_tbb, .grain_size = 1024});
+
+    const std::uint64_t n = count - 1;
+    EXPECT_EQ(sum, n * (n + 1) / 2);
+}
+
+TEST(ExecutorTest, TbbReducePropagatesBodyException) {
+    EXPECT_THROW(
+        (parakit::parallel_reduce<std::uint64_t>(
+            1000, 0,
+            [](std::size_t begin, std::size_t end, std::uint64_t&) {
+                if (begin == 500) {
+                    throw std::runtime_error("reduce body failed");
+                }
+                (void)end;
+            },
+            [](std::uint64_t left, std::uint64_t right) { return left + right; },
+            parakit::ExecutorConfig{.backend = parakit::Backend::one_tbb, .grain_size = 1})),
         std::runtime_error);
 }
 #endif

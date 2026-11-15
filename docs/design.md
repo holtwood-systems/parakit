@@ -33,7 +33,7 @@
 ```text
 应用
   │
-  ├── parakit::parallel_for        # 规则数据并行
+  ├── parakit::parallel_for / parallel_reduce  # 规则数据并行/归约
   │       └── oneTBB / Sequential
   │
   ├── parakit::Pipeline            # 单阶段流式有界流水线
@@ -47,11 +47,29 @@
           └── ordered sink
 ```
 
-### 3.1 `parallel_for`
+### 3.1 `parallel_for` / `parallel_reduce`
 
-接口接收半开区间 `[begin, end)`，由调用方决定工作粒度。默认生产后端是 oneTBB；Sequential 后端用于确定性测试和无 TBB 环境回退。
+`parallel_for` 接收半开区间 `[begin, end)`，由调用方决定工作粒度。默认生产后端是 oneTBB；Sequential 后端用于确定性测试和无 TBB 环境回退。
 
-首版不提供 `parallel_reduce` 的通用模板封装。需要归约时，调用方可以在 body 内做局部归约，再用自己的原子量或后续的 reduce API 合并。这样可以避免过早引入复杂的组合子接口。
+`parallel_reduce` 用 identity + associative combine 做分块归约：
+
+```cpp
+template <typename Value>
+auto parallel_reduce(std::size_t count, Value init,
+                     const ReduceBody<Value>& body,
+                     const ReduceOp<Value>& combine,
+                     const ExecutorConfig& config = {}) -> Value;
+```
+
+- `body(begin, end, accumulator)` 接收连续子区间和一份从 `init` 复制的累加器；
+- `init` 必须是 `combine` 的 identity；
+- `combine` 必须满足结合律，oneTBB 可能以不同于 Sequential 的顺序合并部分结果；
+- `Value` 必须可复制、可赋值；
+- `body` 和 `combine` 可能并发执行，捕获的可变状态必须线程安全；
+- Sequential 路径按块顺序执行并左折叠，便于测试和对照；
+- 若没有 oneTBB，选择 `Backend::one_tbb` 会抛出明确错误。
+
+不提供 per-element future、异步组合子或非结合归约的特殊调度；这些会把轻量脚手架推向通用任务运行时。
 
 ### 3.2 `Pipeline`
 
@@ -115,6 +133,23 @@ Ordered Sink
 - 任意 stage/sink 出错都会请求内部 stop，并按 stage 顺序 join 所有 worker。
 
 明确不做异构 stage：如果前后阶段需要不同类型，优先拆成两个 `Pipeline`，而不是把 `StagePipeline` 扩成 DAG。
+
+### 3.4 安装与导出
+
+项目提供标准 CMake 安装包：
+
+- 目标：`parakit::parakit`；
+- 配置文件：`parakitConfig.cmake` / `parakitConfigVersion.cmake`；
+- 导出目标：`parakitTargets.cmake`；
+- 公共头文件全部安装；
+- 构建时启用 oneTBB 时，配置文件会 `find_dependency(TBB)`，同时始终 `find_dependency(Threads)`。
+
+下游只需要：
+
+```cmake
+find_package(parakit CONFIG REQUIRED)
+target_link_libraries(app PRIVATE parakit::parakit)
+```
 
 ## 4. 内存模型
 
@@ -201,8 +236,9 @@ item 粒度非常重要：应使用 batch，而不是单条记录。每 item 一
 - `CreditWindowTest`：item/字节权重、高水位、阻塞 acquire、stop 唤醒、超预算拒绝。
 - `PipelineTest`：乱序完成但保序提交、source/transform/sink 错误传播、外部取消、move-only payload、item/字节/reorder 上界。
 - `StagePipelineTest`：多 stage 乱序保序、每 stage worker 限制、source/中间 stage/sink 错误传播、外部取消、move-only payload、item/字节/reorder 上界、非法配置。
-- `ExecutorTest`：Sequential 覆盖所有索引、oneTBB 结果一致、异常传播、无 TBB 回退。
-- ASan/UBSan/TSan 与 read-batch 合成测序负载基准已建立；后续补 fuzz、真实 FASTQ 接入和独立的 StagePipeline 基准。
+- `ExecutorTest`：Sequential 覆盖所有索引、oneTBB 结果一致、`parallel_for`/`parallel_reduce` 异常传播、reduce identity/自定义累加器/空区间、无 TBB 回退。
+- `package_consumer`：安装后从独立工程通过 `find_package(parakit CONFIG REQUIRED)` 构建并运行。
+- ASan/UBSan/TSan、read-batch 和 StagePipeline benchmark 已建立；后续补 fuzz、更多真实项目接入验证和 reduce 性能基准。
 
 ## 9. 非目标
 

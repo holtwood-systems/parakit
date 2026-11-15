@@ -16,13 +16,13 @@
 
 ## 状态
 
-当前为 v0.3 脚手架，API 尚无稳定性承诺。当前包含：
+当前为 v0.4 脚手架，API 尚无稳定性承诺。当前包含：
 
 - `BoundedQueue<T>`：mutex + condition variable 的有界 MPMC 队列；
 - `CreditWindow`：支持 item 计数和字节加权的在途配额；
 - `Pipeline<Input, Output>`：单阶段 Source → Transform × N → ordered Sink；
 - `StagePipeline<T>`：同类型、线性多阶段 Source → Stage × N → … → ordered Sink；
-- `parallel_for`：Sequential 与 oneTBB 两个后端；
+- `parallel_for` / `parallel_reduce`：Sequential 与 oneTBB 两个后端；
 - 契约测试、示例和微基准。
 
 ## 快速开始
@@ -40,6 +40,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ./build/examples/parakit_pipeline_example
 ./build/examples/parakit_stage_pipeline_example
+./build/examples/parakit_parallel_reduce_example
 ```
 
 微基准：
@@ -48,11 +49,47 @@ ctest --test-dir build --output-on-failure
 cmake -S . -B build-bench -G Ninja -DCMAKE_BUILD_TYPE=Release -DPARAKIT_BUILD_BENCHMARKS=ON
 cmake --build build-bench
 ./build-bench/benchmarks/parakit_read_batch_benchmark
+./build-bench/benchmarks/parakit_stage_pipeline_benchmark
 ```
 
 如果系统没有安装 oneTBB，构建会给出 warning，并只编译 Sequential 后端。生产路径建议安装 oneTBB。
 
-## 最小示例
+## 安装与下游使用
+
+```bash
+cmake --install build --prefix /opt/parakit
+```
+
+下游 CMake：
+
+```cmake
+find_package(parakit CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE parakit::parakit)
+```
+
+安装包会导出 `parakitConfig.cmake`、版本文件和 `parakitTargets.cmake`；如果构建时启用了 oneTBB，配置阶段会自动 `find_dependency(TBB)`，因此下游环境也必须能通过 CMake 找到 TBB。
+
+## 规则数据并行
+
+`parallel_for` 处理规则区间；`parallel_reduce` 用“identity + associative combine”做分块归约：
+
+```cpp
+#include <parakit/executor.h>
+
+const auto sum = parakit::parallel_reduce<std::uint64_t>(
+    10'000'000, 0,
+    [](std::size_t begin, std::size_t end, std::uint64_t& accumulator) {
+        for (std::size_t index = begin; index < end; ++index) {
+            accumulator += index;
+        }
+    },
+    [](std::uint64_t left, std::uint64_t right) { return left + right; },
+    {.backend = parakit::Backend::one_tbb, .grain_size = 4096});
+```
+
+`init` 必须是 `combine` 的 identity，`combine` 必须满足结合律；oneTBB 的合并顺序不保证与 Sequential 相同，`Value` 需要可复制、可赋值。`body` 和 `combine` 可能并发执行，捕获的可变状态必须线程安全。若没有 oneTBB，使用 Sequential 后端仍可获得确定性结果。
+
+## 最小流水线示例
 
 ```cpp
 #include <parakit/pipeline.h>
@@ -171,13 +208,14 @@ auto result = pipeline.run();
 - [ADR-0003：流水线契约](docs/adr/0003-pipeline-contract.md)
 - [ADR-0004：字节级在途预算](docs/adr/0004-byte-budget.md)
 - [ADR-0005：线性多阶段流水线](docs/adr/0005-linear-stages.md)
+- [ADR-0006：parallel_reduce 契约](docs/adr/0006-parallel-reduce.md)
 - [Roadmap](docs/roadmap.md)
 - [开发约定](AGENTS.md)
 - [验证记录](docs/verification.md)
 
 ## 验证状态
 
-当前已验证：Clang Debug + oneTBB 33/33、GCC Release 无 TBB 回退 32/32、ASan/UBSan 33/33、Sequential、Pipeline 与 StagePipeline 的 TSan 32/32。
+当前已验证：Clang Debug + oneTBB 39/39、Clang Release + oneTBB 39/39、GCC Release + oneTBB 39/39、GCC Release 无 TBB 回退 37/37、ASan/UBSan 39/39、Sequential/Pipeline/StagePipeline 与 `parallel_reduce` 的 TSan 37/37。
 
 oneTBB 后端的 TSan 目前未能确认干净：系统 oneTBB 2021.11 会在 `tbb::detail::d1::auto_partitioner` 内部报告数据竞争。详细边界见 [验证记录](docs/verification.md)。
 

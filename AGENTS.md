@@ -16,7 +16,7 @@ cmake --build build-release
 ctest --test-dir build-release --output-on-failure
 ```
 
-TSan（只验证流水线和 Sequential 后端）：
+TSan（验证流水线、reduce 和 Sequential 后端）：
 ```bash
 cmake -S . -B build-tsan -G Ninja \
   -DCMAKE_BUILD_TYPE=Debug \
@@ -38,6 +38,7 @@ cmake -S . -B build-bench -G Ninja -DCMAKE_BUILD_TYPE=Release -DPARAKIT_BUILD_BE
 cmake --build build-bench
 ./build-bench/benchmarks/parakit_pipeline_benchmark
 ./build-bench/benchmarks/parakit_read_batch_benchmark
+./build-bench/benchmarks/parakit_stage_pipeline_benchmark
 ```
 
 ## 设计约束
@@ -51,10 +52,14 @@ cmake --build build-bench
 - 不 detach 线程；`run()` 返回前必须 join。
 - 错误必须传播到调用方，不允许 worker 异常触发 `std::terminate`。
 - 新后端必须通过同一组契约测试，且不能改变默认语义。
+- `parallel_reduce` 的 `init` 必须是 combine 的 identity；combine 必须满足结合律；不要承诺 oneTBB 的合并顺序。
+- `parallel_reduce` 的 Value 必须可复制、可赋值；不要假定 move-only 累加器。
+- `parallel_reduce` 的 body/combine 可能并发执行；捕获的可变状态必须线程安全。
 - 性能改动必须先有可复现 benchmark；不要用单次噪声运行外推收益。
 - 流水线 item 应是 batch，不应是单条记录；否则队列和类型擦除开销会主导。
 - `max_in_flight_bytes` 的 `ByteCost` 必须返回 item 在流水线中的峰值内存上界；低估会破坏内存保证。
 - source-local item 不计入字节预算；不要把它当成零成本。
 - 默认只使用一层并行：不要在 Pipeline/StagePipeline 的 transform 内再调用 oneTBB `parallel_for`；需要嵌套时先明确并发预算。
 - `transform` 可能被多个 worker 并发调用，必须线程安全；长时间计算应检查 stop token。
+- 安装/导出改动必须用独立 package consumer 验证 `find_package(parakit CONFIG REQUIRED)`，不能只验证源码内构建。
 - 静态检查、单测、sanitizer 和 benchmark 分开报告，不把静态检查等同于运行态正确。

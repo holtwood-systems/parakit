@@ -6,6 +6,38 @@ on:
 
 jobs:
   build-and-test:
+    name: build-and-test (${{ matrix.compiler }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compiler: gcc
+            cxx: g++
+          - compiler: clang
+            cxx: clang++
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libtbb-dev g++ clang
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  package-consumer:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -14,16 +46,36 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build libtbb-dev
+          sudo apt-get install -y ninja-build libtbb-dev g++
 
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_CXX_COMPILER=g++
+          -DPARAKIT_BUILD_TESTS=OFF
+          -DPARAKIT_BUILD_EXAMPLES=OFF
+          -DPARAKIT_BUILD_BENCHMARKS=OFF
+          -DCMAKE_INSTALL_PREFIX=${{ runner.temp }}/parakit-install
 
       - name: Build
         run: cmake --build build
 
-      - name: Test
-        run: ctest --test-dir build --output-on-failure
+      - name: Install
+        run: cmake --install build
+
+      - name: Configure consumer
+        run: >
+          cmake -S tests/package_consumer -B consumer-build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_CXX_COMPILER=g++
+          -DCMAKE_PREFIX_PATH=${{ runner.temp }}/parakit-install
+
+      - name: Build consumer
+        run: cmake --build consumer-build
+
+      - name: Run consumer
+        run: ./consumer-build/parakit_package_consumer
 
   asan-ubsan:
     runs-on: ubuntu-24.04
