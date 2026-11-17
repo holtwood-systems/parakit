@@ -148,4 +148,6 @@ GitHub Actions 当前包含五个 job：
 - `asan-ubsan`：Clang Debug + ASan/UBSan（本机 29/29）；
 - `tsan-pipeline`：Clang Debug + TSan，关闭 oneTBB，验证 Pipeline、Sequential reduce 和 Sequential 后端（本机 27/27）。
 
+同一 ref 的旧运行由 `concurrency` 自动取消；每个 job 设置 20 分钟超时，避免异常挂起长期占用 runner。
+
 oneTBB 后端的 TSan 仍按第 5 节处理，不在 CI 中伪装为通过。
