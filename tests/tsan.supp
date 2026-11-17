@@ -1,0 +1,7 @@
+# System oneTBB 2021.11 is not built with TSan instrumentation.
+# TSan cannot model its internal synchronization and reports races whose
+# top frame is inside tbb::detail or libtbb. Suppress only those frames;
+# parakit frames are not matched by these rules.
+called_from_lib:libtbb.so.12
+race:tbb::detail
+race:libtbb

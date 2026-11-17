@@ -11,7 +11,7 @@
 - **Release channel**: tag `v0.5.0`; no GitHub Release
 - **License**: Apache-2.0
 - **Security contact**: organization `SECURITY.md`; private reporting subject to the current GitHub plan
-- **Last reviewed**: 2026-11-17
+- **Last reviewed**: 2026-11-18
 
 ## Current contracts
 
@@ -31,4 +31,4 @@ ctest --test-dir build --output-on-failure
 
 ## Known boundaries
 
-- OneTBB TSan reports remain unconfirmed against the system oneTBB version.
+- OneTBB TSan: reports whose top frame is inside the non-instrumented system oneTBB are suppressed via `tests/tsan.supp`; parakit-side tests pass 29/29, but oneTBB internals remain unverified without a TSan-instrumented oneTBB build.
