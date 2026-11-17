@@ -145,3 +145,32 @@ jobs:
         run: >
           TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1
           ctest --test-dir build-tsan --output-on-failure
+
+  tsan-tbb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libtbb-dev clang
+
+      - name: Configure
+        run: >
+          cmake -S . -B build-tsan-tbb -G Ninja
+          -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_CXX_COMPILER=clang++
+          -DPARAKIT_ENABLE_TBB=ON
+          -DCMAKE_CXX_FLAGS='-fsanitize=thread -fno-omit-frame-pointer'
+          -DCMAKE_EXE_LINKER_FLAGS='-fsanitize=thread'
+
+      - name: Build
+        run: cmake --build build-tsan-tbb
+
+      - name: Test
+        run: >
+          TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1:suppressions=${{ github.workspace }}/tests/tsan.supp
+          ctest --test-dir build-tsan-tbb --output-on-failure

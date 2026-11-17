@@ -1,6 +1,6 @@
 # 验证记录
 
-日期：2026-11-15
+日期：2026-11-18
 
 本文件区分“编译通过”“契约测试”“sanitizer”和“性能观察”，不把静态检查等同于运行态或性能结论。
 
@@ -77,16 +77,44 @@ TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 \
 
 结果：27/27 通过。覆盖 BoundedQueue、CreditWindow、Pipeline 与 Sequential `parallel_reduce` 的取消/错误/归约路径，以及无 TBB 时的回退错误。
 
-## 5. TSan：oneTBB 后端未验证干净
+## 5. TSan：oneTBB 后端（suppression 归因）
 
-同一 TSan 构建若启用系统 oneTBB 2021.11，`ExecutorTest.TbbMatchesSequentialSum` 和 `ExecutorTest.TbbPropagatesBodyException` 会报告 `tbb::detail::d1::auto_partitioner` 内部数据竞争，栈落在 `oneapi/tbb/partitioner.h`。流水线测试仍然通过。
+用与第 4 节相同的 TSan 配置，但显式启用系统 oneTBB：
 
-当前结论：
+```bash
+cmake -S . -B build-tsan-tbb -G Ninja \
+  -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_CXX_COMPILER=clang++ \
+  -DPARAKIT_ENABLE_TBB=ON \
+  -DCMAKE_CXX_FLAGS='-fsanitize=thread -fno-omit-frame-pointer' \
+  -DCMAKE_EXE_LINKER_FLAGS='-fsanitize=thread'
+cmake --build build-tsan-tbb
+TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 \
+  ctest --test-dir build-tsan-tbb --output-on-failure
+```
 
-- 不能声称 oneTBB 后端已通过 TSan；
-- 该报告来自系统 TBB 内部实现，不能直接归因于 `parakit`；
-- 需要在带 TSan 插桩的 oneTBB 构建或受控环境中复核，之后再决定是否加 suppression；
-- 在此之前，TSan 门禁只覆盖 Sequential 后端、流水线核心和 Sequential reduce；oneTBB reduce 也没有 TSan 通过证据。
+结果：29 个测试中 4 个失败；报告顶层栈落在
+`tbb::detail::d1::auto_partitioner` / `tbb::detail::d1::start_for` /
+`tbb::detail::d1::start_reduce` 或 `libtbb.so.12` 内部，`parakit` 测试逻辑本身
+没有出现在报告顶层。系统 oneTBB 2021.11 未用 TSan 插桩，TSan 无法正确建模其内部
+同步，因此这些报告不能直接归因于 `parakit`。
+
+用 `tests/tsan.supp` 只抑制顶层落在 `tbb::detail` / `libtbb` 的报告：
+
+```bash
+TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1:suppressions=$PWD/tests/tsan.supp \
+  ctest --test-dir build-tsan-tbb --output-on-failure
+```
+
+结果：29/29 通过。结论边界：
+
+- `parakit` 侧代码在该配置下没有独立的 TSan 报告；
+- 该 suppression 只匹配 oneTBB 内部顶层帧，不匹配 `parakit` 帧，不能用来掩盖
+  `parakit` 自身的竞争；
+- 这仍不等于 oneTBB 内部无竞争；要证明 oneTBB 后端整体 TSan 干净，需要
+  带 TSan 插桩的 oneTBB 构建或上游提供的兼容性结论；
+- CI 的 `tsan-tbb` job 只验证上述有边界的结论，`tsan-pipeline` 继续覆盖
+  无 oneTBB 的 Sequential/Pipeline 路径。
 
 ## 6. 微基准观察（不可作为扩展性结论）
 
@@ -140,14 +168,15 @@ cmake --build /tmp/parakit-consumer-build
 
 ## 9. CI 配置
 
-GitHub Actions 当前包含五个 job：
+GitHub Actions 当前包含六个 job：
 
 - `build-and-test (gcc)`：Ubuntu 24.04 Release + GCC + oneTBB + 全部测试；
 - `build-and-test (clang)`：Ubuntu 24.04 Release + Clang + oneTBB + 全部测试；
 - `package-consumer`：安装后断言 `share/doc/parakit/LICENSE` 存在，并从独立工程验证 `find_package(parakit CONFIG REQUIRED)`；
 - `asan-ubsan`：Clang Debug + ASan/UBSan（本机 29/29）；
-- `tsan-pipeline`：Clang Debug + TSan，关闭 oneTBB，验证 Pipeline、Sequential reduce 和 Sequential 后端（本机 27/27）。
+- `tsan-pipeline`：Clang Debug + TSan，关闭 oneTBB，验证 Pipeline、Sequential reduce 和 Sequential 后端（本机 27/27）；
+- `tsan-tbb`：Clang Debug + TSan + oneTBB，使用 `tests/tsan.supp` 抑制非插桩 oneTBB 内部报告；验证 parakit 侧 29/29，不声称 oneTBB 内部无竞争。
 
 同一 ref 的旧运行由 `concurrency` 自动取消；每个 job 设置 20 分钟超时，避免异常挂起长期占用 runner。
 
-oneTBB 后端的 TSan 仍按第 5 节处理，不在 CI 中伪装为通过。
+oneTBB 后端的 TSan 按第 5 节的有边界结论执行；suppression 只过滤 oneTBB 内部顶层帧，不把 oneTBB 内部报告伪装成通过。

@@ -29,7 +29,20 @@ TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 \
   ctest --test-dir build-tsan --output-on-failure
 ```
 
-oneTBB 后端的 TSan 目前报告系统 TBB 内部竞争，不能作为通过证据；详见 `docs/verification.md`。
+TSan（oneTBB 后端，抑制非插桩 oneTBB 内部报告）：
+```bash
+cmake -S . -B build-tsan-tbb -G Ninja \
+  -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_CXX_COMPILER=clang++ \
+  -DPARAKIT_ENABLE_TBB=ON \
+  -DCMAKE_CXX_FLAGS='-fsanitize=thread -fno-omit-frame-pointer' \
+  -DCMAKE_EXE_LINKER_FLAGS='-fsanitize=thread'
+cmake --build build-tsan-tbb
+TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1:suppressions=$PWD/tests/tsan.supp \
+  ctest --test-dir build-tsan-tbb --output-on-failure
+```
+
+oneTBB 后端的 TSan 需要 suppression 归因：系统 oneTBB 2021.11 未用 TSan 插桩，顶层栈落在 `tbb::detail` / `libtbb` 的报告由 `tests/tsan.supp` 抑制；抑制后 29/29 通过，但这不证明 oneTBB 内部无竞争。详见 `docs/verification.md`。
 
 微基准：
 
