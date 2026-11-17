@@ -64,7 +64,7 @@ find_package(parakit CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE parakit::parakit)
 ```
 
-安装包会导出 `parakitConfig.cmake`、版本文件和 `parakitTargets.cmake`；如果构建时启用了 oneTBB，配置阶段会自动 `find_dependency(TBB)`，因此下游环境也必须能通过 CMake 找到 TBB。
+安装包会导出 `parakitConfig.cmake`、版本文件和 `parakitTargets.cmake`；如果构建时启用了 oneTBB，配置阶段会自动 `find_dependency(TBB)`，因此下游环境也必须能通过 CMake 找到 TBB。许可证文本会安装到 `<prefix>/share/doc/parakit/LICENSE`。
 
 ## 规则数据并行
 
@@ -182,4 +182,6 @@ oneTBB 后端的 TSan 目前未能确认干净：系统 oneTBB 2021.11 会在 `t
 
 ## 许可
 
-未决定。添加许可证前不要将该仓库作为公开发布依赖。
+本项目采用 [Apache License 2.0](LICENSE)。分发、修改或以其他方式使用本项目时，请遵守许可证条款并保留版权、许可证及归属声明；Apache-2.0 同时提供明确的专利授权。
+
+第三方依赖（如可选的 oneTBB）仍分别适用其自身许可证。

@@ -67,6 +67,9 @@ jobs:
       - name: Install
         run: cmake --install build
 
+      - name: Verify installed license
+        run: test -f "${{ runner.temp }}/parakit-install/share/doc/parakit/LICENSE"
+
       - name: Configure consumer
         run: >
           cmake -S tests/package_consumer -B consumer-build -G Ninja

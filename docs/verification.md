@@ -136,7 +136,7 @@ cmake --build /tmp/parakit-consumer-build
 /tmp/parakit-consumer-build/parakit_package_consumer
 ```
 
-结果：安装目录包含 8 个公共头文件、`libparakit.a`、`parakitConfig.cmake`、版本文件和导出 target；独立 consumer 成功构建并输出 `sum=499500 committed=4`。同时验证了 `PARAKIT_ENABLE_TBB=OFF` 的安装包：配置中不查找 TBB，consumer 也能成功构建并输出相同结果。这验证了 source build 之外的安装/导出路径，不等同于所有平台或所有 TBB 布局都已验证。
+结果：安装目录包含 8 个公共头文件、`libparakit.a`、`parakitConfig.cmake`、版本文件、导出 target 和 `share/doc/parakit/LICENSE`；独立 consumer 成功构建并输出 `sum=499500 committed=4`。同时验证了 `PARAKIT_ENABLE_TBB=OFF` 的安装包：配置中不查找 TBB，consumer 也能成功构建并输出相同结果。这验证了 source build 之外的安装/导出路径，不等同于所有平台或所有 TBB 布局都已验证。
 
 ## 9. CI 配置
 
@@ -144,7 +144,7 @@ GitHub Actions 当前包含五个 job：
 
 - `build-and-test (gcc)`：Ubuntu 24.04 Release + GCC + oneTBB + 全部测试；
 - `build-and-test (clang)`：Ubuntu 24.04 Release + Clang + oneTBB + 全部测试；
-- `package-consumer`：安装后从独立工程验证 `find_package(parakit CONFIG REQUIRED)`；
+- `package-consumer`：安装后断言 `share/doc/parakit/LICENSE` 存在，并从独立工程验证 `find_package(parakit CONFIG REQUIRED)`；
 - `asan-ubsan`：Clang Debug + ASan/UBSan（本机 29/29）；
 - `tsan-pipeline`：Clang Debug + TSan，关闭 oneTBB，验证 Pipeline、Sequential reduce 和 Sequential 后端（本机 27/27）。
 

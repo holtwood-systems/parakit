@@ -9,6 +9,7 @@
 - **Maintainer**: @holtwood
 - **Supported platforms**: Linux x86_64; GCC and Clang; oneTBB is optional and Sequential is the fallback
 - **Release channel**: tag `v0.5.0`; no GitHub Release
+- **License**: Apache-2.0
 - **Security contact**: organization `SECURITY.md`; private reporting subject to the current GitHub plan
 - **Last reviewed**: 2026-11-17
 
@@ -30,5 +31,4 @@ ctest --test-dir build --output-on-failure
 
 ## Known boundaries
 
-- License is undecided; the repository must remain private and must not be published as a public dependency.
 - OneTBB TSan reports remain unconfirmed against the system oneTBB version.
