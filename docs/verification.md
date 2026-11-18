@@ -122,21 +122,31 @@ TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1:suppressions=$PWD/tests/tsa
 源码和官方 `TBB_SANITIZE` 选项构建 TSan 插桩版本：
 
 ```bash
-cmake -S oneTBB-2022.3.0 -B onetbb-tsan-build -G Ninja \
+cmake -S oneTBB-2022.3.0 -B onetbb-tsan-nitt-build -G Ninja \
   -DCMAKE_BUILD_TYPE=RelWithDebInfo \
   -DCMAKE_CXX_COMPILER=clang++ \
   -DTBB_SANITIZE=thread \
   -DTBB_TEST=OFF \
   -DTBB_EXAMPLES=OFF \
-  -DCMAKE_INSTALL_PREFIX=/tmp/onetbb-2022.3.0-tsan-install
-cmake --build onetbb-tsan-build
-cmake --install onetbb-tsan-build
+  -DCMAKE_INSTALL_PREFIX=/tmp/onetbb-2022.3.0-tsan-nitt-install
+cmake --build onetbb-tsan-nitt-build
+cmake --install onetbb-tsan-nitt-build
 ```
 
 `TBB_SANITIZE=thread` 会给 oneTBB 库本身加 TSan 插桩，并关闭 tbbmalloc 的
 `__TBB_USE_ITT_NOTIFY`（见 oneTBB 源码 `src/tbbmalloc/CMakeLists.txt` 的条件）。
+构建后必须核对缓存与产物，不能只看是否传了 `-fsanitize=thread`：
+
+```bash
+grep '^TBB_SANITIZE:STRING=thread' onetbb-tsan-nitt-build/CMakeCache.txt
+nm -D /tmp/onetbb-2022.3.0-tsan-nitt-install/lib/libtbbmalloc.so.2 | grep __tsan
+! nm -D /tmp/onetbb-2022.3.0-tsan-nitt-install/lib/libtbbmalloc.so.2 | grep __itt
+```
+
 本次构建产物核验：`libtbb.so.12` 与 `libtbbmalloc.so.2` 均含 `__tsan` 符号；
-`libtbbmalloc.so.2` 不含 ITT 符号。`libtbb.so.12` 仍保留 ITT 符号。
+`libtbbmalloc.so.2` 不含 ITT 符号。`libtbb.so.12` 仍保留 ITT 符号。若只给
+CMake 传 `CMAKE_CXX_FLAGS=-fsanitize=thread` 而没有让 `CMakeCache.txt` 出现
+`TBB_SANITIZE:STRING=thread`，tbbmalloc 的 ITT 仍会启用，复测会得到 4/29 失败。
 
 用该安装构建 parakit，且**不加** suppression：
 
@@ -145,8 +155,8 @@ cmake -S . -B build-tsan-tbb-instrumented -G Ninja \
   -DCMAKE_BUILD_TYPE=Debug \
   -DCMAKE_CXX_COMPILER=clang++ \
   -DPARAKIT_ENABLE_TBB=ON \
-  -DCMAKE_PREFIX_PATH=/tmp/onetbb-2022.3.0-tsan-install \
-  -DTBB_DIR=/tmp/onetbb-2022.3.0-tsan-install/lib/cmake/TBB \
+  -DCMAKE_PREFIX_PATH=/tmp/onetbb-2022.3.0-tsan-nitt-install \
+  -DTBB_DIR=/tmp/onetbb-2022.3.0-tsan-nitt-install/lib/cmake/TBB \
   -DCMAKE_CXX_FLAGS='-fsanitize=thread -fno-omit-frame-pointer' \
   -DCMAKE_EXE_LINKER_FLAGS='-fsanitize=thread'
 cmake --build build-tsan-tbb-instrumented
@@ -154,10 +164,11 @@ TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 \
   ctest --test-dir build-tsan-tbb-instrumented --output-on-failure
 ```
 
-结果：29/29 通过，连续 4 轮均无 TSan 报告（单轮约 5.2–5.4 秒）。作为对照，
-同一 oneTBB 2022.3.0 仅加 `-fsanitize=thread`、未关闭 tbbmalloc ITT 的构建仍有
-4/29 失败，报告位于 tbbmalloc 退出期 `OrphanedBlocks::get` 与 ITT
-`__itt_nullify_all_pointers` 路径；关闭 tbbmalloc ITT 后该组报告消失。
+结果：2026-11-18 在本机重新配置并复验，29/29 通过；连续 4 轮均无 TSan 报告
+（单轮约 5.20–5.24 秒）。作为对照，同一 oneTBB 2022.3.0 仅加
+`-fsanitize=thread`、未关闭 tbbmalloc ITT 的构建仍有 4/29 失败，报告位于
+tbbmalloc 退出期 `OrphanedBlocks::get` 与 ITT `__itt_nullify_all_pointers` 路径；
+关闭 tbbmalloc ITT 后该组报告消失。
 
 结论边界：
 
