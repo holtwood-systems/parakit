@@ -176,9 +176,9 @@ parakit::Pipeline<Batch, Result> pipeline(
 
 ## 验证状态
 
-当前已验证：Clang Debug + oneTBB 29/29、Clang Release + oneTBB 29/29、GCC Release + oneTBB 29/29、GCC Release 无 TBB 回退 27/27、ASan/UBSan 29/29、Sequential/Pipeline 与 `parallel_reduce` 的 TSan 27/27，以及抑制非插桩 oneTBB 内部栈后的 oneTBB TSan 29/29。
+当前已验证：Clang Debug + oneTBB 29/29、Clang Release + oneTBB 29/29、GCC Release + oneTBB 29/29、GCC Release 无 TBB 回退 27/27、ASan/UBSan 29/29、Sequential/Pipeline 与 `parallel_reduce` 的 TSan 27/27、抑制非插桩 oneTBB 内部栈后的 oneTBB TSan 29/29，以及 TSan 插桩 oneTBB 2022.3.0（`TBB_SANITIZE=thread`）无 suppression 的 29/29（连续 4 轮）。
 
-oneTBB 后端使用 TSan 时需要 `tests/tsan.supp` 过滤系统 oneTBB 2021.11 内部报告：该库未用 TSan 插桩，报告顶层栈落在 `tbb::detail` / `libtbb`。这证明 parakit 侧代码没有独立报告，但不证明 oneTBB 内部无竞争；详细边界见 [验证记录](docs/verification.md)。
+oneTBB 后端使用 TSan 时，系统 oneTBB 2021.11 需要 `tests/tsan.supp` 过滤其内部报告：该库未用 TSan 插桩，报告顶层栈落在 `tbb::detail` / `libtbb`。插桩 oneTBB 的受控验证不覆盖所有版本或构建选项；详细命令与边界见 [验证记录](docs/verification.md)。
 
 ## 许可
 

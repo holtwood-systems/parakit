@@ -116,7 +116,59 @@ TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1:suppressions=$PWD/tests/tsa
 - CI 的 `tsan-tbb` job 只验证上述有边界的结论，`tsan-pipeline` 继续覆盖
   无 oneTBB 的 Sequential/Pipeline 路径。
 
-## 6. 微基准观察（不可作为扩展性结论）
+## 6. TSan：TSan 插桩 oneTBB（无 suppression）
+
+为验证第 5 节 suppression 是否掩盖了 oneTBB 内部真实竞争，用 oneTBB 2022.3.0
+源码和官方 `TBB_SANITIZE` 选项构建 TSan 插桩版本：
+
+```bash
+cmake -S oneTBB-2022.3.0 -B onetbb-tsan-build -G Ninja \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCMAKE_CXX_COMPILER=clang++ \
+  -DTBB_SANITIZE=thread \
+  -DTBB_TEST=OFF \
+  -DTBB_EXAMPLES=OFF \
+  -DCMAKE_INSTALL_PREFIX=/tmp/onetbb-2022.3.0-tsan-install
+cmake --build onetbb-tsan-build
+cmake --install onetbb-tsan-build
+```
+
+`TBB_SANITIZE=thread` 会给 oneTBB 库本身加 TSan 插桩，并关闭 tbbmalloc 的
+`__TBB_USE_ITT_NOTIFY`（见 oneTBB 源码 `src/tbbmalloc/CMakeLists.txt` 的条件）。
+本次构建产物核验：`libtbb.so.12` 与 `libtbbmalloc.so.2` 均含 `__tsan` 符号；
+`libtbbmalloc.so.2` 不含 ITT 符号。`libtbb.so.12` 仍保留 ITT 符号。
+
+用该安装构建 parakit，且**不加** suppression：
+
+```bash
+cmake -S . -B build-tsan-tbb-instrumented -G Ninja \
+  -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_CXX_COMPILER=clang++ \
+  -DPARAKIT_ENABLE_TBB=ON \
+  -DCMAKE_PREFIX_PATH=/tmp/onetbb-2022.3.0-tsan-install \
+  -DTBB_DIR=/tmp/onetbb-2022.3.0-tsan-install/lib/cmake/TBB \
+  -DCMAKE_CXX_FLAGS='-fsanitize=thread -fno-omit-frame-pointer' \
+  -DCMAKE_EXE_LINKER_FLAGS='-fsanitize=thread'
+cmake --build build-tsan-tbb-instrumented
+TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 \
+  ctest --test-dir build-tsan-tbb-instrumented --output-on-failure
+```
+
+结果：29/29 通过，连续 4 轮均无 TSan 报告（单轮约 5.2–5.4 秒）。作为对照，
+同一 oneTBB 2022.3.0 仅加 `-fsanitize=thread`、未关闭 tbbmalloc ITT 的构建仍有
+4/29 失败，报告位于 tbbmalloc 退出期 `OrphanedBlocks::get` 与 ITT
+`__itt_nullify_all_pointers` 路径；关闭 tbbmalloc ITT 后该组报告消失。
+
+结论边界：
+
+- 该结果证明：在 oneTBB 2022.3.0 + `TBB_SANITIZE=thread` 这一受控构建下，
+  parakit 的 29 个 TSan 测试无报告，无需 suppression；
+- `libtbb.so.12` 仍带 ITT，本结果不等于“oneTBB 所有内部路径均无竞争”；
+- 不能外推到系统 oneTBB 2021.11、其他 oneTBB 版本或其他构建选项；
+- CI 的 `tsan-tbb` 仍使用发行版 oneTBB 包 + `tests/tsan.supp`，因为 CI 不构建
+  插桩 oneTBB；该 job 只作为 parakit 侧回归门禁，不声称 oneTBB 内部干净。
+
+## 7. 微基准观察（不可作为扩展性结论）
 
 在 WSL2 + Ryzen 7 5800H 上运行 `benchmarks/parakit_read_batch_benchmark`，使用 100 万条 150bp 合成 read、4096 reads/batch、64 MiB 字节预算。本次单次运行结果：
 
@@ -131,7 +183,7 @@ TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1:suppressions=$PWD/tests/tsa
 
 `parakit_pipeline_benchmark` 本次也能跑通；其结果同样只作为 smoke test。
 
-## 7. 示例与基准
+## 8. 示例与基准
 
 ```bash
 ./build/examples/parakit_pipeline_example
@@ -143,7 +195,7 @@ TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1:suppressions=$PWD/tests/tsa
 
 以上命令均正常运行；`parakit_parallel_reduce_example` 输出与 `parallel_for` 示例相同的和。示例输出和单次基准数字不作为性能结论。
 
-## 8. 安装与下游消费
+## 9. 安装与下游消费
 
 ```bash
 cmake -S . -B build-install -G Ninja \
@@ -166,7 +218,7 @@ cmake --build /tmp/parakit-consumer-build
 
 结果：安装目录包含 8 个公共头文件、`libparakit.a`、`parakitConfig.cmake`、版本文件、导出 target 和 `share/doc/parakit/LICENSE`；独立 consumer 成功构建并输出 `sum=499500 committed=4`。同时验证了 `PARAKIT_ENABLE_TBB=OFF` 的安装包：配置中不查找 TBB，consumer 也能成功构建并输出相同结果。这验证了 source build 之外的安装/导出路径，不等同于所有平台或所有 TBB 布局都已验证。
 
-## 9. CI 配置
+## 10. CI 配置
 
 GitHub Actions 当前包含六个 job：
 

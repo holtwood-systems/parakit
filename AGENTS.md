@@ -42,7 +42,7 @@ TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1:suppressions=$PWD/tests/tsa
   ctest --test-dir build-tsan-tbb --output-on-failure
 ```
 
-oneTBB 后端的 TSan 需要 suppression 归因：系统 oneTBB 2021.11 未用 TSan 插桩，顶层栈落在 `tbb::detail` / `libtbb` 的报告由 `tests/tsan.supp` 抑制；抑制后 29/29 通过，但这不证明 oneTBB 内部无竞争。详见 `docs/verification.md`。
+oneTBB 后端的 TSan 需要 suppression 归因：系统 oneTBB 2021.11 未用 TSan 插桩，顶层栈落在 `tbb::detail` / `libtbb` 的报告由 `tests/tsan.supp` 抑制；抑制后 29/29 通过，但这不证明 oneTBB 内部无竞争。另用 oneTBB 2022.3.0 + `-DTBB_SANITIZE=thread` 的插桩构建做过无 suppression 复测（29/29，连续 4 轮）；该结果不覆盖所有版本或构建选项。详见 `docs/verification.md`。
 
 微基准：
 

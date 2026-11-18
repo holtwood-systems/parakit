@@ -31,4 +31,4 @@ ctest --test-dir build --output-on-failure
 
 ## Known boundaries
 
-- OneTBB TSan: reports whose top frame is inside the non-instrumented system oneTBB are suppressed via `tests/tsan.supp`; parakit-side tests pass 29/29, but oneTBB internals remain unverified without a TSan-instrumented oneTBB build.
+- OneTBB TSan: reports whose top frame is inside the non-instrumented system oneTBB are suppressed via `tests/tsan.supp`; parakit-side tests pass 29/29. A controlled oneTBB 2022.3.0 build with `TBB_SANITIZE=thread` also passes 29/29 without suppression (4 consecutive runs), but this does not generalize to other oneTBB versions or build options.
