@@ -78,7 +78,7 @@
 ## v1.0 前提
 
 - API 稳定；
-- oneTBB 后端在受控环境通过 TSan，或明确记录 suppression 策略；
+- oneTBB 后端在受控环境通过 TSan，或明确记录 suppression 策略（已完成：插桩 oneTBB 2022.3.0 无 suppression 29/29；系统包 CI 保留 suppression 边界）；
 - 在固定频率、低负载的 Linux 主机上有可复现性能基线；
 - 许可证明确（Apache-2.0）；
 - 至少一个真实项目接入并验证。
