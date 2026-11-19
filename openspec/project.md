@@ -2,7 +2,7 @@
 
 ## Identity
 
-- **Canonical repository**: `open-genomics/parakit`
+- **Canonical repository**: `holtwood-systems/parakit`
 - **Lifecycle**: incubating
 - **Category**: library
 - **Language**: C++20
