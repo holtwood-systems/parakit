@@ -66,9 +66,8 @@ class CreditGuard {
     bool active_ = true;
 };
 
-/// Runs the ordered sink for one output queue. The queue must already be
-/// closed by the upstream producer(s); this function drains it and commits
-/// in sequence order.
+/// Commits in sequence order until the output queue is closed and drained
+/// or cancellation is requested.
 template <typename T, typename RecordError>
 void run_ordered_sink(BoundedQueue<WorkItem<T>>& output_queue, const std::function<void(T)>& sink,
                       CreditWindow& item_credits, CreditWindow* byte_window, std::stop_token stop,
@@ -103,7 +102,7 @@ void run_ordered_sink(BoundedQueue<WorkItem<T>>& output_queue, const std::functi
         };
 
         auto drain_reorder = [&] {
-            while (true) {
+            while (!stop.stop_requested()) {
                 auto it = reorder.find(next_sequence);
                 if (it == reorder.end()) {
                     break;

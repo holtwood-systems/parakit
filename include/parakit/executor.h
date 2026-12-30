@@ -58,8 +58,8 @@ auto parallel_reduce(std::size_t count, Value init, const ReduceBody<Value>& bod
         case Backend::sequential: {
             Value result = init;
             bool first = true;
-            for (std::size_t begin = 0; begin < count; begin += config.grain_size) {
-                const auto end = std::min(begin + config.grain_size, count);
+            for (std::size_t begin = 0; begin < count;) {
+                const auto end = begin + std::min(config.grain_size, count - begin);
                 Value partial = init;
                 body(begin, end, partial);
                 if (first) {
@@ -68,6 +68,7 @@ auto parallel_reduce(std::size_t count, Value init, const ReduceBody<Value>& bod
                 } else {
                     result = combine(std::move(result), std::move(partial));
                 }
+                begin = end;
             }
             return result;
         }

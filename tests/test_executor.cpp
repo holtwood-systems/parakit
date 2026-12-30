@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -22,6 +23,34 @@ TEST(ExecutorTest, SequentialCoversEveryIndexExactlyOnce) {
     for (const int visits_for_index : visits) {
         EXPECT_EQ(visits_for_index, 1);
     }
+}
+
+TEST(ExecutorTest, SequentialRangesEndAtSizeMaxWithoutWrapping) {
+    constexpr auto count = std::numeric_limits<std::size_t>::max();
+    constexpr auto grain = count / 2 + 1;
+    constexpr parakit::ExecutorConfig config{.grain_size = grain};
+    std::size_t cursor = 0;
+    auto visit = [&](std::size_t begin, std::size_t end) {
+        if (begin >= end) {
+            throw std::logic_error("range wrapped");
+        }
+        EXPECT_EQ(begin, cursor);
+        EXPECT_EQ(end, begin == 0 ? grain : count);
+        cursor = end;
+    };
+
+    parakit::parallel_for(count, visit, config);
+    EXPECT_EQ(cursor, count);
+
+    cursor = 0;
+    const auto total = parakit::parallel_reduce<std::size_t>(
+        count, 0,
+        [&](std::size_t begin, std::size_t end, std::size_t& partial) {
+            visit(begin, end);
+            partial += end - begin;
+        },
+        std::plus<>{}, config);
+    EXPECT_EQ(total, count);
 }
 
 #ifndef PARAKIT_HAS_TBB

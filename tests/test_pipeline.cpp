@@ -160,6 +160,36 @@ TEST(PipelineTest, ExternalCancellationReturnsCancelled) {
     EXPECT_EQ(result.status.code(), parakit::StatusCode::cancelled);
 }
 
+TEST(PipelineTest, CancellationStopsOrderedDrainAndReleasesCredits) {
+    // Preload the completion order so this test does not depend on thread timing.
+    parakit::BoundedQueue<parakit::detail::WorkItem<int>> output(3);
+    parakit::CreditWindow items(3);
+    parakit::CreditWindow bytes(12);
+    for (std::size_t sequence : {1u, 2u, 0u}) {
+        ASSERT_TRUE(items.acquire());
+        ASSERT_TRUE(bytes.acquire(4));
+        ASSERT_TRUE(output.push({sequence, 4, static_cast<int>(sequence)}));
+    }
+    output.close();
+
+    std::stop_source stop;
+    std::atomic<std::uint64_t> produced{3}, committed{0};
+    std::atomic<std::size_t> peak{0};
+    std::atomic<bool> failed{false};
+    const std::function<void(int)> sink = [&](int value) {
+        EXPECT_EQ(value, 0);
+        stop.request_stop();
+    };
+    parakit::detail::run_ordered_sink(
+        output, sink, items, &bytes, stop.get_token(), produced, committed, peak, failed,
+        [](std::exception_ptr error) { std::rethrow_exception(error); });
+
+    EXPECT_EQ(peak.load(), 2u);
+    EXPECT_EQ(committed.load(), 1u);
+    EXPECT_EQ(items.in_flight(), 0u);
+    EXPECT_EQ(bytes.in_flight(), 0u);
+}
+
 TEST(PipelineTest, SupportsMoveOnlyPayload) {
     std::vector<int> sink;
 
